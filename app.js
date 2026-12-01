@@ -1,6 +1,6 @@
 'use strict';
 /* Arquivo — arquivo de documentos em papel. Tudo fica guardado só neste dispositivo. */
-const VERSION = '1.14';
+const VERSION = '1.15';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -683,6 +683,7 @@ function render() {
   $('#fab').hidden = !(a === '' || a === 'f' || (a === 'car' && b !== 'new'));
   if (a === 'f') vFolder(b);
   else if (a === 'car') { if (b === 'new') vCarNew(); else vCar(b); }
+  else if (a === 'lucro') vProfit(+b || new Date().getFullYear());
   else if (a === 'd') vDoc(b);
   else if (a === 'new') vNew();
   else if (a === 's') vSettings();
@@ -1186,6 +1187,49 @@ function carRow(c) {
   const line = c.status === 'pessoal' ? `Gastos: ${eur0(k.exp)}` : k.sold && k.carried > 0 ? `Custo de ${eur0(k.carried)} passou para a retoma` : k.sold ? `Lucro ${eur0(k.profit)}` : `Investido ${eur0(k.cost)}${ex != null ? ` · potencial ${eur0(ex - k.cost)}` : ''}${k.days != null ? ` · ${k.days} dias` : ''}`;
   return `<button class="row carrow" data-go="#/car/${c.id}"><img class="cth" src="${carThumb(c)}" alt=""><div class="mid"><div class="pl">${esc(fmtPlate(c.plate) || 'sem matrícula')}</div><div class="t">${esc(carName(c))}${c.year ? ` <span class="muted">${esc(String(c.year).slice(0, 4))}</span>` : ''}</div><div class="s">${statusBadge(c)} <span class="${k.sold ? (k.profit >= 0 ? 'pos' : 'neg') : ''}">${line}</span></div>${k.src ? `<div class="s">🔁 retoma do ${esc(fmtPlate(k.src.plate))}</div>` : ''}</div></button>`;
 }
+function vProfit(yr) {
+  setBar(`Lucro ${yr}`, true, false);
+  const sold = S.cars.filter(c => c.status !== 'pessoal' && c.status === 'vendido' && (c.sellDate || '').startsWith(String(yr)));
+  const groups = new Map();
+  for (const c of sold) { const ch = chainOf(c); const key = ch[0].id; if (!groups.has(key)) groups.set(key, { ch, cars: [] }); groups.get(key).cars.push(c); }
+  const blocks = [];
+  for (const { ch, cars } of groups.values()) {
+    const profit = sum(cars.map(c => carCalc(c).profit || 0));
+    const last = ch[ch.length - 1], lk = carCalc(last), closed = lk.sold && !(last.trade && last.trade.on);
+    if (ch.length > 1 && !closed && !profit) continue; // troca em curso que ainda não deu lucro
+    const date = cars.map(c => c.sellDate || '').sort().pop();
+    blocks.push({ ch, cars, profit, closed, date });
+  }
+  blocks.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const total = sum(blocks.map(b => b.profit));
+  const nm = c => esc(carName(c) !== 'Carro' ? carName(c) : (fmtPlate(c.plate) || 'carro'));
+  let html = `<div class="ptot ${total >= 0 ? 'pos' : 'neg'}"><small>Lucro ${yr}</small><b>${eur0(total)}</b><small>${blocks.length} negócio${blocks.length === 1 ? '' : 's'} · ${sold.length} carro${sold.length === 1 ? '' : 's'} vendido${sold.length === 1 ? '' : 's'}</small></div>`;
+  if (!blocks.length) html += '<div class="empty"><p>Ainda não há lucro neste ano.</p></div>';
+  for (const b of blocks) {
+    const ks = b.ch.map(carCalc), first = b.ch[0], last = b.ch[b.ch.length - 1];
+    const days = first.buyDate && b.date ? Math.max(0, daysBetween(first.buyDate, b.date)) : null;
+    if (b.ch.length === 1) {
+      const c = first, k = ks[0];
+      html += `<div class="sec pblk"><button class="sh" data-go="#/car/${c.id}"><span>🚗 ${nm(c)} · ${esc(fmtPlate(c.plate))}</span><b class="${k.profit >= 0 ? 'pos' : 'neg'}">${eur0(k.profit)}</b></button>
+        <div class="r2">vendido a ${fmtDate(c.sellDate)}${days != null ? ` · ${days} dias` : ''}</div>
+        <div class="sum"><div class="r"><span>Custo</span><b>${eur0(k.cost)}</b></div><div class="r sub"><span>compra ${eur0(k.buy)} + despesas ${eur0(k.exp)}</span><span></span></div>
+        <div class="r"><span>Venda</span><b>${eur0(k.sellVal)}</b></div><div class="r big ${k.profit >= 0 ? 'pos' : 'neg'}"><span>Lucro</span><b>${eur0(k.profit)}</b></div></div></div>`;
+    } else {
+      const m = chainMoney(b.ch);
+      const recParts = b.ch.map((x, i) => ks[i].sold && ks[i].cashIn > 0 ? `${eur0(ks[i].cashIn)} (${nm(x)})` : null).filter(Boolean);
+      html += `<div class="sec pblk s-trade"><div class="sh"><span>🔁 ${b.ch.map(nm).join(' → ')}</span><b class="${b.profit >= 0 ? 'pos' : 'neg'}">${eur0(b.profit)}</b></div>
+        <div class="r2">${b.closed ? `troca fechada a ${fmtDate(last.sellDate)}` : 'troca ainda em curso'}${days != null && b.closed ? ` · ${days} dias` : ''}</div>
+        <div class="sum"><div class="r"><span>Gasto</span><b>${eur0(m.spent)}</b></div><div class="r sub"><span>compra do ${nm(first)} ${eur0(ks[0].buy)} + despesas ${eur0(sum(ks.map(k => k.exp)))}</span><span></span></div>
+        <div class="r"><span>Recebido</span><b>${eur0(m.received)}</b></div><div class="r sub"><span>${recParts.join(' + ') || '—'}</span><span></span></div>
+        ${m.tied ? `<div class="r"><span>Ainda empatado no ${nm(last)}</span><b>${eur0(m.tied)}</b></div>` : ''}
+        <div class="r big ${b.profit >= 0 ? 'pos' : 'neg'}"><span>Lucro</span><b>${eur0(b.profit)}</b></div></div>
+        <details class="pdet"><summary>Ver carro a carro: ${b.ch.map((x, i) => `${nm(x)} ${ks[i].sold ? eur0(ks[i].profit) : '—'}`).join(' → ')}</summary>
+        ${b.ch.map((x, i) => { const k = ks[i]; return `<button class="row chev" data-go="#/car/${x.id}"><span class="em">${i + 1}</span><div class="mid"><div class="t">${nm(x)} · ${esc(fmtPlate(x.plate))}</div><div class="s">custo ${eur0(k.cost)}${k.sold ? ` · recebido ${eur0(k.cashIn)}${k.tr && k.tCar ? ` + ${nm(k.tCar)}` : ''}` : ' · por vender'}${k.sold && x.sellDate && !x.sellDate.startsWith(String(yr)) ? ` · vendido em ${x.sellDate.slice(0, 4)}` : ''}</div></div><b class="${k.sold ? (k.profit >= 0 ? 'pos' : 'neg') : ''}">${k.sold ? eur0(k.profit) : '—'}</b></button>`; }).join('')}</details></div>`;
+    }
+  }
+  if (blocks.length) html += `<div class="ptot2"><span>Total</span><b class="${total >= 0 ? 'pos' : 'neg'}">${eur0(total)}</b></div><p class="muted" style="text-align:center">Soma dos negócios acima</p>`;
+  $('#view').innerHTML = html;
+}
 function vGarage() {
   const f = folderById('carros'); setBar(`${f.emoji || '🚗'} ${f.name}`, true, false);
   const years = [...new Set(S.cars.filter(c => c.status === 'vendido' && c.sellDate).map(c => +c.sellDate.slice(0, 4)))].sort((a, b) => b - a);
@@ -1209,7 +1253,7 @@ function vGarage() {
   const list = S.cars.filter(c => flt === 'todos' || (flt === 'stock' ? ['stock', 'venda'].includes(c.status) : c.status === flt))
     .sort((a, b) => (a.status === 'vendido') - (b.status === 'vendido') || (b.sellDate || b.buyDate || '').localeCompare(a.sellDate || a.buyDate || '') || b.created - a.created);
   let html = '';
-  if (biz.length) html += `<div class="stats"><div class="st"><small>Lucro ${yr}</small><b class="${profit >= 0 ? 'pos' : 'neg'}">${eur0(profit)}</b>${pend ? `<small>já em dinheiro: <b class="${profit - pend >= 0 ? 'pos' : 'neg'}">${eur0(profit - pend)}</b></small><small>${eur0(pend)} em retomas por vender</small>` : ''}</div><div class="st"><small>Vendidos ${yr}</small><b>${sold.length}</b>${deals.length && deals.length !== sold.length ? `<small>em ${deals.length} negócio${deals.length === 1 ? '' : 's'} fechado${deals.length === 1 ? '' : 's'}</small>` : ''}${sold.length - sum(deals.map(d => d.cars)) > 0 ? `<small>${sold.length - sum(deals.map(d => d.cars))} em trocas ainda abertas</small>` : ''}</div><div class="st"><small>Em stock</small><b>${stock.length}</b><small>${eur0(sum(stock.map(c => carCalc(c).cost)))} investidos</small>${(() => { const wp = stock.filter(c => expectedSale(c) != null), pot = sum(wp.map(c => expectedSale(c) - carCalc(c).cost)), miss = stock.length - wp.length; return wp.length ? `<small>lucro potencial: <b class="${pot >= 0 ? 'pos' : 'neg'}">${eur0(pot)}</b></small>${miss ? `<small>${miss} sem preço pedido/mínimo</small>` : ''}` : stock.length ? '<small>põe o preço pedido e o mínimo para ver o lucro potencial</small>' : ''; })()}</div><div class="st"><small>Média por negócio</small><b>${dd.length ? Math.round(sum(dd) / dd.length) + ' dias' : '—'}</b><small>${deals.length ? 'lucro médio ' + eur0(sum(deals.map(d => d.profit)) / deals.length) : ''}</small><small>${deals.some(d => d.cars > 1) ? 'trocas contam como 1 negócio' : ''}</small></div></div>
+  if (biz.length) html += `<div class="stats"><div class="st tap" data-go="#/lucro/${yr}"><small>Lucro ${yr} ›</small><b class="${profit >= 0 ? 'pos' : 'neg'}">${eur0(profit)}</b>${pend ? `<small>já em dinheiro: <b class="${profit - pend >= 0 ? 'pos' : 'neg'}">${eur0(profit - pend)}</b></small><small>${eur0(pend)} em retomas por vender</small>` : ''}</div><div class="st"><small>Vendidos ${yr}</small><b>${sold.length}</b>${deals.length && deals.length !== sold.length ? `<small>em ${deals.length} negócio${deals.length === 1 ? '' : 's'} fechado${deals.length === 1 ? '' : 's'}</small>` : ''}${sold.length - sum(deals.map(d => d.cars)) > 0 ? `<small>${sold.length - sum(deals.map(d => d.cars))} em trocas ainda abertas</small>` : ''}</div><div class="st"><small>Em stock</small><b>${stock.length}</b><small>${eur0(sum(stock.map(c => carCalc(c).cost)))} investidos</small>${(() => { const wp = stock.filter(c => expectedSale(c) != null), pot = sum(wp.map(c => expectedSale(c) - carCalc(c).cost)), miss = stock.length - wp.length; return wp.length ? `<small>lucro potencial: <b class="${pot >= 0 ? 'pos' : 'neg'}">${eur0(pot)}</b></small>${miss ? `<small>${miss} sem preço pedido/mínimo</small>` : ''}` : stock.length ? '<small>põe o preço pedido e o mínimo para ver o lucro potencial</small>' : ''; })()}</div><div class="st"><small>Média por negócio</small><b>${dd.length ? Math.round(sum(dd) / dd.length) + ' dias' : '—'}</b><small>${deals.length ? 'lucro médio ' + eur0(sum(deals.map(d => d.profit)) / deals.length) : ''}</small><small>${deals.some(d => d.cars > 1) ? 'trocas contam como 1 negócio' : ''}</small></div></div>
   ${years.length > 1 ? `<div class="chips" style="margin-top:8px">${years.map(y => `<button class="chip${y === yr ? ' on' : ''}" data-act="carYear" data-y="${y}">${y}</button>`).join('')}</div>` : ''}`;
   html += `<div class="chips" style="margin:14px 0 8px">${[['todos', 'Todos'], ['stock', 'Em stock'], ['vendido', 'Vendidos'], ['pessoal', 'Pessoais']].map(([k, t]) => `<button class="chip${flt === k ? ' on' : ''}" data-act="carFlt" data-f="${k}">${t}</button>`).join('')}</div>`;
   html += list.length ? `<div class="card">${list.map(carRow).join('')}</div>` : `<div class="empty"><div class="big">🚗</div><p>${S.cars.length ? 'Nenhum carro neste filtro.' : 'Ainda não tens carros. Cria o primeiro: o mais rápido é fotografar o Documento Único.'}</p></div>`;

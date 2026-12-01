@@ -185,3 +185,14 @@ details.card textarea{width:100%;min-height:260px;border:0;border-top:.5px solid
 .money{border-top:.5px solid var(--line)}
 .money .r{display:flex;justify-content:space-between;padding:9px 14px;border-bottom:.5px solid var(--line)}
 .money .r.big{font-size:17px}.money .r.big b{font-size:19px}
+
+.st.tap{cursor:pointer}.st.tap small:first-child{color:var(--acc)}
+.ptot{background:var(--card);border-radius:var(--r);padding:16px;text-align:center;display:flex;flex-direction:column;gap:2px}
+.ptot b{font-size:32px}.ptot small{color:var(--tx2)}
+.pblk{--sc:#2f6fed}.pblk.s-trade{--sc:#0aa5a5}
+.pblk button.sh{width:100%;border:0;text-align:left}
+.pblk .sum .r{display:flex;justify-content:space-between;padding:8px 14px;border-bottom:.5px solid var(--line)}
+.pblk .sum .r.sub{padding:0 14px 8px 14px;font-size:13px;color:var(--tx2)}
+.pdet summary{padding:12px 14px;color:var(--acc);font-size:14px;border-top:.5px solid var(--line);list-style:none}
+.pdet summary::-webkit-details-marker{display:none}
+.ptot2{display:flex;justify-content:space-between;background:var(--card);border-radius:var(--r);padding:14px 16px;margin-top:14px;font-size:18px;font-weight:600}
