@@ -1,6 +1,6 @@
 'use strict';
 /* Arquivo — arquivo de documentos em papel. Tudo fica guardado só neste dispositivo. */
-const VERSION = '1.15';
+const VERSION = '1.16';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1141,12 +1141,13 @@ function carCalc(c, depth = 0) {
   const cost = buy + exp;
   const tr = c.trade && c.trade.on ? c.trade : null;
   let sellVal = null, sold, profit = null, carried = 0;
-  if (tr) { sold = tr.cash != null && tr.cash !== ''; if (sold) { sellVal = +tr.cash; profit = Math.max(0, sellVal - cost); carried = Math.max(0, cost - sellVal); } }
+  const cashMissing = !!(tr && (tr.cash == null || tr.cash === '') && tr.carId && carById(tr.carId)); // troca ligada sem dinheiro preenchido = troca direta (0 €)
+  if (tr) { sold = (tr.cash != null && tr.cash !== '') || cashMissing; if (sold) { sellVal = cashMissing ? 0 : +tr.cash; profit = Math.max(0, sellVal - cost); carried = Math.max(0, cost - sellVal); } }
   else { sellVal = c.sellPrice != null && c.sellPrice !== '' ? +c.sellPrice : null; sold = sellVal != null; profit = sold ? sellVal - cost : null; }
   const end = c.sellDate || todayISO();
   const days = c.buyDate ? Math.max(0, daysBetween(c.buyDate, end)) : null;
   const tCar = tr && tr.carId ? carById(tr.carId) : null;
-  return { buy, exp, cost, sold, sellVal, profit, carried, margin: sold && cost ? profit / cost : null, days, perDay: sold && days ? profit / days : null, tr, tVal: tr ? (+tr.value || 0) : 0, tCar, pending: 0, cashIn: sellVal, src };
+  return { buy, exp, cost, sold, sellVal, profit, carried, margin: sold && cost ? profit / cost : null, days, perDay: sold && days ? profit / days : null, tr, tVal: tr ? (+tr.value || 0) : 0, tCar, pending: 0, cashIn: sellVal, src, cashMissing };
 }
 // preço esperado = média entre o preço pedido e o mínimo que aceitas (ou o que estiver preenchido)
 function expectedSale(c) {
@@ -1530,6 +1531,7 @@ async function vCar(id) {
         ${inp('sellDate', 'Data venda', 'type="date"')}
         <div class="f"><label>Houve retoma?</label><span style="flex:1"></span><input type="checkbox" data-car="tradeOn"${tr.on ? ' checked' : ''}></div>
         ${tr.on ? `${inp('tradeCash', 'Dinheiro recebido €', 'inputmode="decimal" placeholder="0,00 (negativo se pagaste tu)"', tr.cash != null ? String(Number(tr.cash).toFixed(2)).replace('.', ',') : '')}
+          ${k.cashMissing ? '<div class="r2">⚠️ Dinheiro recebido vazio: a contar como troca direta (0 €). Se recebeste dinheiro, escreve-o acima.</div>' : ''}
           ${inp('tradeValue', 'Avaliação do carro recebido €', 'inputmode="decimal" placeholder="quanto vale o carro que recebeste"', tr.value != null ? String(Number(tr.value).toFixed(2)).replace('.', ',') : '')}
           <div class="f"><label>Valor do negócio</label><span class="ro">${dealValue(k) != null ? `<b>${eur0(dealValue(k))}</b>` : '—'}</span></div>
           <div class="f"><label>${k.carried > 0 ? 'Passa para a retoma' : 'Lucro já garantido'}</label><span class="ro">${k.sold ? `<b>${eur0(k.carried > 0 ? k.carried : k.profit)}</b>` : '—'}</span></div>`
@@ -1836,6 +1838,10 @@ async function importBackup(file) {
   S.rules = (await dbGet('kv', 'rules')) || {};
   { const fs = S.folders.find(f => f.id === 'fin-seguros'); if (fs && fs.kw.includes('!apolice')) { fs.kw = fs.kw.map(k => k === '!apolice' ? 'apolice' : k); await saveFolders(); } }
   S.cars = (await dbGet('kv', 'cars')) || [];
+  { let ch = false; // carros dados numa troca mas ainda marcados como em stock
+    for (const a of S.cars) { const b = a.trade && a.trade.on && a.trade.carId && S.cars.find(x => x.id === a.trade.carId);
+      if (b && a.status !== 'vendido') { a.status = 'vendido'; if (!a.sellDate) a.sellDate = b.buyDate || todayISO(); a.updated = Date.now(); ch = true; } }
+    if (ch) await dbPut('kv', S.cars, 'cars'); }
   S.set = Object.assign(S.set, (await dbGet('kv', 'set')) || {});
   S.docs = ((await dbAll('docs')) || []).map(indexDoc);
   L.cfg = (await dbGet('kv', 'lock')) || null;
