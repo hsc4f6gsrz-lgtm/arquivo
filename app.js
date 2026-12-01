@@ -1,6 +1,6 @@
 'use strict';
 /* Arquivo — arquivo de documentos em papel. Tudo fica guardado só neste dispositivo. */
-const VERSION = '1.11';
+const VERSION = '1.12';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1155,6 +1155,19 @@ function chainOf(c) {
   while (r.trade && r.trade.on && r.trade.carId && carById(r.trade.carId) && g++ < 30) { r = carById(r.trade.carId); arr.push(r); }
   return arr;
 }
+// dinheiro real de uma cadeia de retomas: o que pagaste, o que já recebeste, o que ainda está em carros
+function chainMoney(ch) {
+  let spent = 0, received = 0;
+  ch.forEach((x, i) => {
+    const k = carCalc(x);
+    if (i === 0) spent += k.buy;
+    spent += k.exp;
+    if (k.sold) { if (k.cashIn >= 0) received += k.cashIn; else spent += -k.cashIn; }
+  });
+  const last = ch[ch.length - 1], lk = carCalc(last);
+  const tied = lk.sold && !(lk.tr && lk.carried > 0) ? 0 : (lk.sold ? lk.carried : lk.cost);
+  return { spent, received, tied, profit: received - spent + tied };
+}
 function syncTrade(a) {
   const b = a.trade && a.trade.carId && carById(a.trade.carId); if (!b) return null;
   b.fromTrade = a.id; b.buyPrice = carCalc(a).carried; if (a.sellDate) b.buyDate = a.sellDate; if (!b.buyFrom && a.sellTo) b.buyFrom = a.sellTo; b.updated = Date.now(); return b;
@@ -1432,6 +1445,7 @@ async function vCar(id) {
       const tot = sum(sold.map(x => carCalc(x).profit));
       html += `<div class="sec s-trade"><div class="sh"><span>🔁 Cadeia de retomas</span><b>${eur0(tot)}</b></div>
        ${ch.map((x, i) => { const kx = carCalc(x); return `<button class="row${x === c ? ' cur' : ''}" data-go="#/car/${x.id}"><span class="em">${i + 1}</span><div class="mid"><div class="t">${esc(fmtPlate(x.plate) || 'sem matrícula')} · ${esc(carName(x))}</div><div class="s">custo ${eur0(kx.cost)} · ${kx.sold ? (kx.tr ? `${eur0(kx.sellVal)} em dinheiro + carro${kx.carried > 0 ? ` · ${eur0(kx.carried)} passam ao seguinte` : ''}` : `vendido por ${eur0(kx.sellVal)}`) : 'por vender'}</div></div><b class="${kx.sold ? (kx.profit >= 0 ? 'pos' : 'neg') : ''}">${kx.sold ? eur0(kx.profit) : '—'}</b></button>`; }).join('')}
+       ${(() => { const m = chainMoney(ch); return `<div class="money"><div class="r"><span>💸 Gasto (compras e despesas)</span><b>${eur0(m.spent)}</b></div><div class="r"><span>💰 Recebido (já no bolso)</span><b>${eur0(m.received)}</b></div><div class="r"><span>🚗 Ainda empatado em carros</span><b>${eur0(m.tied)}</b></div><div class="r big"><span>📈 Lucro</span><b class="${m.profit >= 0 ? 'pos' : 'neg'}">${eur0(m.profit)}</b></div><div class="r2">Lucro = recebido − gasto + empatado. ${m.tied > 0 ? `O que receberes pelo ${esc(fmtPlate(last.plate) || 'último carro')} acima de ${eur0(m.tied)} (mais as despesas dele) é lucro.` : ''}</div></div>`; })()}
        <div class="r2">${lk.sold ? 'Cadeia fechada: este é o lucro real de todas as trocas.' : `O ${esc(fmtPlate(last.plate) || 'último carro')} ainda está por vender, com ${eur0(lk.cost)} de custo acumulado. O resto do lucro da cadeia aparece quando o venderes.`}</div></div>`;
     }
     if (!pess) {
@@ -1471,10 +1485,10 @@ async function vCar(id) {
        <div class="r"><span>Despesas</span><b>${eur0(k.exp)}</b></div>
        ${Object.entries(byCat).map(([n, v]) => `<div class="r sub"><span>${esc(n)}</span><span>${eur0(v)}</span></div>`).join('')}
        <div class="r big"><span>Custo total</span><b>${eur0(k.cost)}</b></div>
-       ${k.sold ? `${k.tr ? `<div class="r"><span>Dinheiro recebido</span><b>${eur0(k.cashIn)}</b></div>
+       ${k.sold ? `${k.tr ? `<div class="r"><span>💰 Dinheiro recebido (já no bolso)</span><b>${eur0(k.cashIn)}</b></div>
        ${k.carried > 0 ? `<div class="r big"><span>Passa para o carro da retoma</span><b>${eur0(k.carried)}</b></div><div class="r sub"><span>Este carro não dá lucro nem prejuízo: o custo que o dinheiro não cobriu passa para ${k.tCar ? esc(fmtPlate(k.tCar.plate) || 'a retoma') : 'a retoma'}. O lucro aparece quando a venderes.</span><span></span></div>` : ''}`
         : `<div class="r"><span>Venda</span><b>${eur0(k.sellVal)}</b></div>`}
-       ${!k.tr || k.carried <= 0 ? `<div class="r big ${k.profit >= 0 ? 'pos' : 'neg'}"><span>Lucro</span><b>${eur0(k.profit)}</b></div>` : ''}
+       <div class="r big ${k.profit >= 0 ? 'pos' : 'neg'}"><span>Lucro${k.tr ? ' deste carro' : ''}</span><b>${eur0(k.profit)}</b></div>
        ${k.carried > 0 ? '' : `<div class="r"><span>Margem sobre o custo</span><b>${k.margin != null ? (k.margin * 100).toFixed(1).replace('.', ',') + '%' : '—'}</b></div>`}
        ${k.days != null ? `<div class="r"><span>Dias em stock</span><b>${k.days}</b></div>${k.perDay != null ? `<div class="r"><span>Lucro por dia</span><b>${eur0(k.perDay)}</b></div>` : ''}` : ''}
        ${k.src ? `<div class="r sub"><span>Inclui o resultado da troca com o ${esc(fmtPlate(k.src.plate))}</span><span></span></div>` : ''}`

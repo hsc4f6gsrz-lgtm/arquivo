@@ -181,3 +181,7 @@ details.card textarea{width:100%;min-height:260px;border:0;border-top:.5px solid
 #tapWrap{position:relative;flex:1;overflow:auto;-webkit-overflow-scrolling:touch}
 #tapImg{width:100%;display:block}
 #tapBox{position:absolute;border:3px solid #ffd400;border-radius:6px;box-shadow:0 0 0 2000px rgba(0,0,0,.35);pointer-events:none}
+
+.money{border-top:.5px solid var(--line)}
+.money .r{display:flex;justify-content:space-between;padding:9px 14px;border-bottom:.5px solid var(--line)}
+.money .r.big{font-size:17px}.money .r.big b{font-size:19px}
