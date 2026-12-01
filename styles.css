@@ -196,3 +196,17 @@ details.card textarea{width:100%;min-height:260px;border:0;border-top:.5px solid
 .pdet summary{padding:12px 14px;color:var(--acc);font-size:14px;border-top:.5px solid var(--line);list-style:none}
 .pdet summary::-webkit-details-marker{display:none}
 .ptot2{display:flex;justify-content:space-between;background:var(--card);border-radius:var(--r);padding:14px 16px;margin-top:14px;font-size:18px;font-weight:600}
+
+.review.slim{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px}
+.review.slim p{margin:0}
+details.more{margin-top:10px}details.more summary{color:var(--acc)}
+details.more .form{border-top:.5px solid var(--line)}
+details.more textarea.txt{min-height:180px;font:13px/1.45 ui-monospace,Menlo,monospace}
+#sheet .it.red{color:var(--red)}
+
+.nf .tog{border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:11px;text-align:left;font-size:15px;margin-top:6px}
+.nf .tog.on{background:var(--acc2);border-color:var(--acc);color:var(--acc);font-weight:600}
+.nf .r2{padding:4px 2px;font-size:13px;color:var(--tx2)}
+.profit small{display:block}
+
+details.adv{margin-top:22px}details.adv .advin{padding:0 10px 12px;background:var(--bg)}

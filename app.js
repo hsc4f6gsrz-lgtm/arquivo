@@ -1,6 +1,6 @@
 'use strict';
 /* Arquivo — arquivo de documentos em papel. Tudo fica guardado só neste dispositivo. */
-const VERSION = '1.16';
+const VERSION = '2.0';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -287,7 +287,8 @@ function analyze(text) {
   for (const id in nb) if (nb[id] > 0.5 && score[id] !== undefined) score[id] += 20 * nb[id];
   // regras aprendidas
   const ek = 'ent:' + norm(entity);
-  for (const k of [...nifs.map(x => 'nif:' + x), entity ? ek : null]) { const f = k && S.rules[k]; if (f && score[f] !== undefined) score[f] += 40; }
+  const ruled = new Set();
+  for (const k of [...nifs.map(x => 'nif:' + x), entity ? ek : null]) { const f = k && S.rules[k]; if (f && score[f] !== undefined) { score[f] += 40; ruled.add(f); } }
   const ranked = Object.entries(score).filter(([id]) => id !== 'outros').sort((a, b) => b[1] - a[1]);
   const folder = ranked.length && ranked[0][1] >= 3 ? ranked[0][0] : 'outros';
   const sugg = ranked.filter(([, s]) => s >= 2).slice(0, 4).map(([id]) => id);
@@ -297,7 +298,9 @@ function analyze(text) {
   const label = type || (fo && fo.id !== 'outros' ? fo.name : 'Documento');
   const when = date ? ` · ${MES_C[+date.slice(5, 7) - 1]} ${date.slice(0, 4)}` : '';
   const title = [label, entity && !norm(label).includes(norm(entity)) && !norm(entity).includes(norm(label)) ? entity : '', plate || ''].filter(Boolean).join(' ').slice(0, 70) + when;
-  return { folder, sugg, title, date, due, amount, nif, entity, plate, type };
+  // tem a certeza quando reconhece o tipo de documento, já aprendeu esta entidade, ou o que aprendeu com os teus documentos aponta claramente para aqui
+  const sure = folder !== 'outros' && (!!sigType[folder] || ruled.has(folder) || (nb[folder] || 0) > 0.85);
+  return { folder, sugg, title, date, due, amount, nif, entity, plate, type, sure };
 }
 
 function learn(doc) {
@@ -575,38 +578,41 @@ function vFolder(id) {
 async function vDoc(id) {
   const d = docById(id); if (!d) return go('#/');
   setBar(d.title || 'Documento', true, false);
-  const fo = folderById(d.folder);
   const sugg = (d.sugg || []).filter(x => folderById(x));
   let html = '';
   const car = carOfDoc(d);
   html += carPrompt(d, car);
   if (d.review) {
     html += `<div class="review"><p>Arquivei em <b>${esc(folderEmoji(d.folder) + ' ' + folderPath(d.folder))}</b>. Está certo?</p>
-    <div class="chips"><button class="chip on" data-act="confirm">✓ Sim</button>${sugg.filter(x => x !== d.folder).map(x => `<button class="chip" data-act="setFolder" data-f="${x}">${esc(folderPath(x))}</button>`).join('')}<button class="chip" data-act="pickFolder">Outra…</button></div></div>`;
+    <div class="chips"><button class="chip on" data-act="confirm">✓ Sim</button>${sugg.filter(x => x !== d.folder).slice(0, 2).map(x => `<button class="chip" data-act="setFolder" data-f="${x}">${esc(folderPath(x))}</button>`).join('')}<button class="chip" data-act="pickFolder">Outra…</button></div></div>`;
+  } else if (d.auto && !d.autoSeen) {
+    html += `<div class="review slim"><p>✓ Arquivei em <b>${esc(folderEmoji(d.folder) + ' ' + folderPath(d.folder))}</b></p><button class="chip" data-act="pickFolder">Mudar</button></div>`;
+    d.autoSeen = true; saveDoc(d);
   }
   const files = d.files || [];
   if (d.pages.length) html += `<div class="pages" id="pages">${d.pages.map((p, i) => `<div class="pg"><img data-pid="${p}" alt="Página ${i + 1}"><span class="num">${i + 1}/${d.pages.length}</span><div class="tools"><button data-act="rotPage" data-i="${i}" aria-label="Rodar">↻</button>${d.pages.length > 1 || files.length ? `<button data-act="delPage" data-i="${i}" aria-label="Apagar página">✕</button>` : ''}</div></div>`).join('')}</div>`;
-  if (files.length) html += `<h2>Ficheiros originais</h2><div class="card">${files.map((f, i) => `<div class="row"><span class="em">${fileIcon(f.name)}</span><div class="mid"><div class="t">${esc(f.name)}</div><div class="s">${fmtSize(f.size || 0)}</div></div><button class="chip" data-act="openFile" data-i="${i}">Abrir</button></div>`).join('')}</div>`;
+  if (files.length) html += `<div class="card" style="margin-top:10px">${files.map((f, i) => `<div class="row"><span class="em">${fileIcon(f.name)}</span><div class="mid"><div class="t">${esc(f.name)}</div><div class="s">${fmtSize(f.size || 0)}</div></div><button class="chip" data-act="openFile" data-i="${i}">Abrir</button></div>`).join('')}</div>`;
   const dueInfo = d.due ? (d.paid ? '<span class="badge b-gr">pago</span>' : (n => n < 0 ? `<span class="badge b-red">atrasado ${-n} d</span>` : `<span class="badge b-or">${n === 0 ? 'hoje' : 'faltam ' + n + ' d'}</span>`)(daysTo(d.due))) : '';
-  html += `<h2>Dados</h2><div class="card form">
-   <div class="f"><label>Título</label><input data-field="title" value="${esc(d.title)}"></div>
+  const isCar = car || d.plate || d.folder === 'carros' || folderById(d.folder)?.parent === 'carros';
+  html += `<div class="card form" style="margin-top:12px">
    <div class="f"><label>Pasta</label><select data-field="folder">${folderOptions(d.folder, true)}</select></div>
    <div class="f"><label>Data</label><input type="date" data-field="date" value="${esc(d.date || '')}"></div>
-   <div class="f"><label>Entidade</label><input data-field="entity" value="${esc(d.entity)}" placeholder="—"></div>
-   <div class="f"><label>NIF</label><input data-field="nif" inputmode="numeric" value="${esc(d.nif)}" placeholder="—"></div>
    <div class="f"><label>Valor (€)</label><input data-field="amount" inputmode="decimal" value="${d.amount != null ? String(d.amount.toFixed(2)).replace('.', ',') : ''}" placeholder="—"></div>
    <div class="f"><label>Prazo</label><input type="date" data-field="due" value="${esc(d.due || '')}">${dueInfo}</div>
    ${d.due ? `<div class="f"><label>Já paguei</label><span style="flex:1"></span><input type="checkbox" data-field="paid"${d.paid ? ' checked' : ''}></div>` : ''}
-   <div class="f"><label>Matrícula</label><input data-field="plate" value="${esc(d.plate || '')}" placeholder="—" autocapitalize="characters"></div>
-   ${S.cars.length ? `<div class="f"><label>Carro</label><select data-field="carId"><option value=""${!d.carId ? ' selected' : ''}>Automático${!d.carId ? ` (${car ? esc(fmtPlate(car.plate)) : 'nenhum'})` : ''}</option><option value="none"${d.carId === 'none' ? ' selected' : ''}>Nenhum</option>${S.cars.map(c => `<option value="${c.id}"${d.carId === c.id ? ' selected' : ''}>${esc(fmtPlate(c.plate) + ' ' + carName(c))}</option>`).join('')}</select></div>
-   ${car ? `<div class="f"><label>No carro é</label><select data-field="carCat">${CAR_CATS.map(([k, n]) => `<option value="${k}"${carCat(d, car) === k ? ' selected' : ''}>${n}</option>`).join('')}</select></div><button class="row chev" data-go="#/car/${car.id}"><span class="em">🚗</span><div class="mid"><div class="t">Abrir a ficha do ${esc(fmtPlate(car.plate))}</div><div class="s">${esc(carName(car))}</div></div></button>` : ''}` : ''}
-   <div class="f col"><label>Notas</label><textarea data-field="notes" rows="2" placeholder="Escreve aqui o que quiseres">${esc(d.notes || '')}</textarea></div>
   </div>
-  ${d.due ? `<button class="btn pri" data-act="calendar">📅 Adicionar prazo ao Calendário</button>` : ''}
-  <div class="btns">${d.origPdf ? '<button class="btn" data-act="pdf">📄 Partilhar PDF</button>' : d.pages.length ? '<button class="btn" data-act="pdf">📄 Exportar PDF</button>' : ''}<button class="btn" data-act="addPage">＋ Adicionar</button></div>
-  <h2>Texto lido</h2><button class="btn" data-act="pasteText">📋 Colar texto lido pelo iPhone</button><details class="card"><summary>${d.text ? 'Ver e corrigir o texto' : 'Sem texto'}</summary><textarea data-field="text" spellcheck="false">${esc(d.text || '')}</textarea></details>
-  ${!files.length && d.pages.length ? '<button class="btn" data-act="reocr">🔍 Ler o texto outra vez</button>' : ''}
-  <button class="btn red" data-act="delDoc">Apagar documento</button>
+  ${car ? `<button class="row chev card" style="margin-top:10px" data-go="#/car/${car.id}"><span class="em">🚗</span><div class="mid"><div class="t">${esc(fmtPlate(car.plate))} · ${esc(carName(car))}</div><div class="s">${esc(CAR_CATS.find(x => x[0] === carCat(d, car))?.[1] || '')} · abrir a ficha do carro</div></div></button>` : ''}
+  <details class="card more"><summary>Mais dados</summary><div class="form">
+   <div class="f"><label>Título</label><input data-field="title" value="${esc(d.title)}"></div>
+   <div class="f"><label>Entidade</label><input data-field="entity" value="${esc(d.entity)}" placeholder="—"></div>
+   <div class="f"><label>NIF</label><input data-field="nif" inputmode="numeric" value="${esc(d.nif)}" placeholder="—"></div>
+   ${isCar ? `<div class="f"><label>Matrícula</label><input data-field="plate" value="${esc(d.plate || '')}" placeholder="—" autocapitalize="characters"></div>
+   ${S.cars.length ? `<div class="f"><label>Carro</label><select data-field="carId"><option value=""${!d.carId ? ' selected' : ''}>Automático${!d.carId ? ` (${car ? esc(fmtPlate(car.plate)) : 'nenhum'})` : ''}</option><option value="none"${d.carId === 'none' ? ' selected' : ''}>Nenhum</option>${S.cars.map(c => `<option value="${c.id}"${d.carId === c.id ? ' selected' : ''}>${esc(fmtPlate(c.plate) + ' ' + carName(c))}</option>`).join('')}</select></div>` : ''}
+   ${car ? `<div class="f"><label>No carro é</label><select data-field="carCat">${CAR_CATS.map(([k, n]) => `<option value="${k}"${carCat(d, car) === k ? ' selected' : ''}>${n}</option>`).join('')}</select></div>` : ''}` : ''}
+   <div class="f col"><label>Notas</label><textarea data-field="notes" rows="2" placeholder="Escreve aqui o que quiseres">${esc(d.notes || '')}</textarea></div>
+   <div class="f col"><label>Texto lido ${d.text ? '(podes corrigir)' : '(vazio)'}</label><textarea class="txt" data-field="text" spellcheck="false">${esc(d.text || '')}</textarea></div>
+  </div></details>
+  <div class="btns">${d.due ? '<button class="btn pri" data-act="calendar">📅 Calendário</button>' : ''}<button class="btn" data-act="docMore">⋯ Mais ações</button></div>
   <p class="muted" style="text-align:center;margin-top:16px">Criado em ${fmtDate(isoFromTs(d.created))}</p>`;
   const v = $('#view'); v.innerHTML = html;
   for (const img of v.querySelectorAll('img[data-pid]')) pageURL(img.dataset.pid).then(u => img.src = u);
@@ -618,10 +624,10 @@ function vNew() {
   if (!dr || (!dr.pages.length && !dr.files.length)) return go('#/');
   setBar(dr.docId ? 'Adicionar ao documento' : dr.carId && carById(dr.carId) ? 'Documento do ' + fmtPlate(carById(dr.carId).plate) : 'Novo documento', true, false);
   const nItems = dr.files.length + (dr.pages.length ? 1 : 0);
-  $('#view').innerHTML = `${dr.pages.length ? `<p class="muted">Confirma que as fotografias estão direitas (usa ↻ para rodar). As fotografias ficam como páginas do mesmo documento.</p>
+  $('#view').innerHTML = `${!S.set.tipScan ? '<div class="note blue">💡 Para papéis com muito texto, a app <b>Ficheiros</b> → <b>⋯</b> → <b>Digitalizar documentos</b> endireita e limpa a folha; depois escolhe esse PDF em «Escolher ficheiro». <a href="#" data-act="tipOk" style="color:var(--acc)">Entendi</a></div>' : ''}${dr.pages.length ? `<p class="muted">Confirma que as fotografias estão direitas (usa ↻ para rodar). As fotografias ficam como páginas do mesmo documento.</p>
   <div class="dgrid">${dr.pages.map((p, i) => `<div class="dp"><img src="${p.url}" alt=""><span class="num">${i + 1}</span><div class="tools"><span><button data-act="dMove" data-i="${i}" data-d="-1"${i === 0 ? ' hidden' : ''}>◀</button> <button data-act="dMove" data-i="${i}" data-d="1"${i === dr.pages.length - 1 ? ' hidden' : ''}>▶</button></span><span><button data-act="dRot" data-i="${i}">↻</button> <button data-act="dDel" data-i="${i}">✕</button></span></div></div>`).join('')}</div>` : ''}
   ${dr.files.length ? `<h2>Ficheiros</h2><div class="card">${dr.files.map((f, i) => `<div class="row"><span class="em">${fileIcon(f.name)}</span><div class="mid"><div class="t">${esc(f.name)}</div><div class="s">${fmtSize(f.blob.size)}</div></div><button class="chip" data-act="dDelF" data-i="${i}">✕</button></div>`).join('')}</div>` : ''}
-  <div class="btns"><button class="btn" data-act="cam">📷 Foto</button><button class="btn" data-act="gal">🖼 Galeria</button><button class="btn" data-act="fil">📄 Ficheiro</button></div>
+  <button class="btn" data-act="addMore">＋ Mais páginas ou ficheiros</button>
   ${dr.docId ? '<button class="btn pri" data-act="process">Ler e juntar ao documento</button>'
     : nItems > 1 ? `<button class="btn pri" data-act="process" data-sep="1">Arquivar em separado (${nItems} documentos)</button><button class="btn" data-act="process">Juntar tudo num só documento</button>`
     : '<button class="btn pri" data-act="process">Ler e arquivar</button>'}
@@ -640,12 +646,7 @@ async function vSettings() {
    <div class="f"><label>Automática</label><select data-set="bkFreq">${[['7', 'todas as semanas'], ['14', 'de 2 em 2 semanas'], ['30', 'todos os meses'], ['off', 'desligada']].map(([v, t]) => `<option value="${v}"${fq === v ? ' selected' : ''}>${t}</option>`).join('')}</select></div></div>
   <button class="btn pri" data-act="backup">💾 Fazer cópia completa agora</button>
   <button class="btn" data-act="restore">Importar cópia</button>
-  <p class="muted">Com a cópia automática ligada, quando abres a app e já passou o tempo escolhido, ela prepara a cópia sozinha e só te pede um toque para a guardar: escolhe «Guardar em Ficheiros», sempre na mesma pasta (de preferência em «No meu iPhone» ou numa pen). As cópias automáticas levam só o que é novo ou mudou; uma vez por mês a cópia é completa. Para recuperar, importa os ficheiros todos, por qualquer ordem. O .zip abre-se em qualquer computador e tem os documentos organizados por pastas.</p>
-  <h2>Armazenamento</h2><div class="card form">
-   <div class="f"><label>Documentos</label><span style="flex:1;text-align:right">${S.docs.length}</span></div>
-   ${est ? `<div class="f"><label>Espaço usado</label><span style="flex:1;text-align:right">${mb(est.usage || 0)}</span></div>` : ''}
-   <div class="f"><label>Proteção</label><span style="flex:1;text-align:right">${pers ? '✅ persistente' : pers === false ? 'normal' : '—'}</span></div></div>
-   ${pers === false ? '<button class="btn" data-act="persist">Pedir armazenamento persistente</button>' : ''}
+  <p class="muted">A app prepara a cópia sozinha e pede-te um toque para a guardar em «Ficheiros» (de preferência «No meu iPhone»). Para recuperar, importa os ficheiros todos.</p>
   <h2>Código de acesso</h2><div class="card form">
    <div class="f"><label>Código</label><span style="flex:1;text-align:right">${L.cfg ? `✅ ativo (${L.cfg.len} dígitos)` : 'desligado'}</span></div>
    ${L.cfg ? `<div class="f"><label>Bloquear</label><select data-lock="mode"><option value="0"${L.cfg.mode === '0' ? ' selected' : ''}>logo ao sair da app</option><option value="60"${L.cfg.mode === '60' ? ' selected' : ''}>após 1 minuto fora</option><option value="300"${L.cfg.mode === '300' ? ' selected' : ''}>após 5 minutos fora</option></select></div>
@@ -654,12 +655,19 @@ async function vSettings() {
   ${L.cfg ? `${bio ? (L.cfg.cred ? '<button class="btn" data-act="bioOff">Desligar Face ID</button>' : '<button class="btn" data-act="bioOn">Desbloquear também com Face ID</button>') : ''}
    <div class="btns"><button class="btn" data-act="lockNow">🔒 Bloquear já</button><button class="btn" data-act="pinChange">Mudar código</button></div>
    <button class="btn red" data-act="pinOff">Desligar código</button>` : '<button class="btn pri" data-act="pinOn">🔒 Ativar código de acesso</button>'}
-  <p class="muted">Se te esqueceres do código, a única saída é apagar os documentos da app e importar uma cópia de segurança. Faz cópias regularmente.</p>
-  <h2>Os vossos NIF</h2><div class="card form"><div class="f col"><label>NIFs a ignorar na identificação da entidade (o teu, o da tua companheira…)</label><input data-set="ignoreNifs" inputmode="numeric" value="${esc(S.set.ignoreNifs || '')}" placeholder="123456789, 987654321"></div></div>
+  <p class="muted">Se te esqueceres do código, só uma cópia de segurança recupera os documentos.</p>
   <h2>Pastas</h2><div class="card">${tops().map(t => `<button class="row chev" data-go="#/fe/${t.id}"><span class="em">${t.emoji || '📁'}</span><div class="mid"><div class="t">${esc(t.name)}</div><div class="s">${kids(t.id).map(k => esc(k.name)).join(', ') || 'sem subpastas'}</div></div></button>`).join('')}</div>
   <button class="btn" data-act="newFolder">＋ Nova pasta</button>
+  <details class="card more adv"><summary>Avançado</summary><div class="advin">
+  <h2>NIFs a ignorar</h2><div class="card form"><div class="f col"><label>NIFs a ignorar na identificação da entidade (o teu, o da tua companheira…)</label><input data-set="ignoreNifs" inputmode="numeric" value="${esc(S.set.ignoreNifs || '')}" placeholder="123456789, 987654321"></div></div>
+  <h2>Armazenamento</h2><div class="card form">
+   <div class="f"><label>Documentos</label><span style="flex:1;text-align:right">${S.docs.length}</span></div>
+   ${est ? `<div class="f"><label>Espaço usado</label><span style="flex:1;text-align:right">${mb(est.usage || 0)}</span></div>` : ''}
+   <div class="f"><label>Proteção</label><span style="flex:1;text-align:right">${pers ? '✅ persistente' : pers === false ? 'normal' : '—'}</span></div></div>
+   ${pers === false ? '<button class="btn" data-act="persist">Pedir armazenamento persistente</button>' : ''}
   <h2>Aprendizagem</h2><div class="card form"><div class="f"><label>Regras</label><span style="flex:1;text-align:right">${Object.keys(S.rules).length} aprendidas</span></div></div>
   <button class="btn red" data-act="clearRules">Esquecer o que aprendeu</button>
+  </div></details>
   <p class="muted" style="text-align:center;margin-top:20px">Arquivo ${VERSION} · nada sai deste dispositivo</p>`;
 }
 function vFolderEdit(id) {
@@ -684,6 +692,7 @@ function render() {
   if (a === 'f') vFolder(b);
   else if (a === 'car') { if (b === 'new') vCarNew(); else vCar(b); }
   else if (a === 'lucro') vProfit(+b || new Date().getFullYear());
+  else if (a === 'cdocs') vCarDocs();
   else if (a === 'd') vDoc(b);
   else if (a === 'new') vNew();
   else if (a === 's') vSettings();
@@ -694,9 +703,7 @@ function render() {
 /* ---------------- Ações ---------------- */
 let pickFor = null; // null = novo documento; id = adicionar ao documento
 $('#fab').onclick = () => { pickFor = null; const m = location.hash.match(/^#\/car\/(?!new)(.+)$/); S.pendingCar = m ? m[1] : null; addSheet(); };
-function addSheet() {
-  sheet(`<div class="grp"><p>💡 Para papéis com muito texto: na app <b>Ficheiros</b> → <b>⋯</b> → <b>Digitalizar documentos</b> o iPhone endireita e limpa a folha; depois escolhe esse PDF em «Escolher ficheiro».</p><button class="it" data-act="cam">📷 Tirar fotografia</button><button class="it" data-act="gal">🖼 Escolher da galeria</button><button class="it" data-act="fil">📄 Escolher ficheiro (PDF, Word…)</button></div><div class="grp"><button class="it b" data-act="closeSheet">Cancelar</button></div>`);
-}
+function addSheet() { closeSheet(); away(); $('#addIn').click(); } // abre logo o menu do iPhone: Fototeca, Tirar fotografia, Escolher ficheiro
 const isImg = f => /^image\/(jpeg|png|webp|gif|heic|heif)/.test(f.type) || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(f.name || '');
 async function onPicked(files) {
   files = [...files]; if (!files.length) return;
@@ -711,9 +718,7 @@ async function onPicked(files) {
   if (location.hash === '#/new') vNew(); else go('#/new');
 }
 function clearDraft() { if (S.draft) for (const p of S.draft.pages) URL.revokeObjectURL(p.url); S.draft = null; }
-$('#camIn').onchange = e => { onPicked(e.target.files); e.target.value = ''; };
-$('#galIn').onchange = e => { onPicked(e.target.files); e.target.value = ''; };
-$('#filIn').onchange = e => { onPicked(e.target.files); e.target.value = ''; };
+$('#addIn').onchange = e => { onPicked(e.target.files); e.target.value = ''; };
 $('#impIn').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importBackup(f); };
 
 /* ---------------- Leitura de ficheiros (PDF, Word, Excel, texto) ---------------- */
@@ -815,9 +820,9 @@ async function buildDoc(g) {
   const { pages, files } = await storeParts(id, c);
   const fname = (g.files[0]?.name || '').replace(/\.[^.]+$/, '');
   const title = fname && !a.type && !a.entity ? fname : a.title;
-  const d = { id, created: Date.now(), pages, files, origPdf: c.pdfOnly ? files[0].id : null, thumb: c.pageBlobs.length ? await makeThumb(c.pageBlobs[0]) : iconThumb(g.files[0]?.name), text: c.text, title, folder: a.folder, sugg: a.sugg, date: a.date || todayISO(), due: a.due || '', paid: false, amount: a.amount, nif: a.nif, entity: a.entity, plate: a.plate || '', type: a.type, notes: '', review: true };
+  const d = { id, created: Date.now(), pages, files, origPdf: c.pdfOnly ? files[0].id : null, thumb: c.pageBlobs.length ? await makeThumb(c.pageBlobs[0]) : iconThumb(g.files[0]?.name), text: c.text, title, folder: a.folder, sugg: a.sugg, date: a.date || todayISO(), due: a.due || '', paid: false, amount: a.amount, nif: a.nif, entity: a.entity, plate: a.plate || '', type: a.type, notes: '', review: !a.sure, auto: !!a.sure };
   if (g.carId && carById(g.carId)) { d.carId = g.carId; if (!d.plate) d.plate = fmtPlate(carById(g.carId).plate); }
-  if (g.title) d.title = g.title; if (g.folder && folderById(g.folder)) { d.folder = g.folder; d.review = false; }
+  if (g.title) d.title = g.title; if (g.folder && folderById(g.folder)) { d.folder = g.folder; d.review = false; d.auto = false; }
   S.docs.push(d); await saveDoc(d);
   return d;
 }
@@ -845,7 +850,7 @@ async function processDraft(el) {
     }
     clearDraft(); busy(false); askPersist();
     if (made.length === 1) { history.replaceState(null, '', '#/d/' + made[0].id); render(); }
-    else { history.replaceState(null, '', '#/'); render(); toast(`${made.length} documentos arquivados — confirma as pastas em «Por confirmar»`); }
+    else { history.replaceState(null, '', '#/'); render(); { const rv = made.filter(d => d.review).length; toast(`${made.length} documentos arquivados${rv ? ` — ${rv} por confirmar` : ''}`); } }
   } catch (e) { busy(false); console.error(e); alert('Erro ao arquivar: ' + (e.message || e)); }
 }
 
@@ -978,9 +983,8 @@ const ACT = {
   bioOff: async () => { L.cfg.cred = null; await saveLock(); toast('Face ID desligado'); vSettings(); },
   nfEmoji: el => { for (const b of el.parentNode.children) b.classList.remove('on'); el.classList.add('on'); },
   nfOk: createFolder,
-  cam: () => { closeSheet(); away(); $('#camIn').click(); },
-  gal: () => { closeSheet(); away(); $('#galIn').click(); },
-  fil: () => { closeSheet(); away(); $('#filIn').click(); },
+  addMore: () => addSheet(),
+  tipOk: async () => { S.set.tipScan = 1; await dbPut('kv', S.set, 'set'); vNew(); },
   dDelF: el => { S.draft.files.splice(+el.dataset.i, 1); if (!S.draft.pages.length && !S.draft.files.length) { clearDraft(); history.back(); } else vNew(); },
   openFile: async el => { const d = curDoc(); const f = d.files[+el.dataset.i]; const r = await dbGet('files', f.id); if (!r) return toast('Ficheiro não encontrado'); offerFile(r.blob, f.name, `«${f.name}» — abrir, guardar ou partilhar`); },
   bkLater: async () => { S.set.bkSnooze = Date.now() + 864e5; await dbPut('kv', S.set, 'set'); closeSheet(); toast('Lembro-te amanhã'); },
@@ -1001,6 +1005,14 @@ const ACT = {
   },
   delPage: async el => { const d = curDoc(); if (!confirm('Apagar esta página?')) return; const pid = d.pages.splice(+el.dataset.i, 1)[0]; await dbDel('pages', pid); dropURL(pid); d.origPdf = null; if (+el.dataset.i === 0) { const p = d.pages[0] && await dbGet('pages', d.pages[0]); d.thumb = p ? await makeThumb(p.blob) : iconThumb(d.files?.[0]?.name); } await saveDoc(d); vDoc(d.id); },
   addPage: () => { pickFor = curDoc().id; addSheet(); },
+  docMore: () => {
+    const d = curDoc(), files = d.files || [];
+    sheet(`<div class="grp">${d.origPdf ? '<button class="it" data-act="pdf">📄 Partilhar o PDF</button>' : d.pages.length ? '<button class="it" data-act="pdf">📄 Exportar em PDF</button>' : ''}
+      <button class="it" data-act="addPage">＋ Adicionar páginas ou ficheiros</button>
+      <button class="it" data-act="pasteText">📋 Colar texto lido pelo iPhone</button>
+      ${!files.length && d.pages.length ? '<button class="it" data-act="reocr">🔍 Ler o texto outra vez</button>' : ''}
+      <button class="it red" data-act="delDoc">Apagar documento</button></div><div class="grp"><button class="it b" data-act="closeSheet">Cancelar</button></div>`);
+  },
   pasteText: async () => {
     const d = curDoc(); let t = '';
     try { t = await navigator.clipboard.readText(); } catch (e) { }
@@ -1065,7 +1077,7 @@ const ACT = {
   },
 };
 document.addEventListener('click', e => {
-  const a = e.target.closest('[data-act]'); if (a) { e.preventDefault(); const f = ACT[a.dataset.act]; if (f) f(a, e); return; }
+  const a = e.target.closest('[data-act]'); if (a) { e.preventDefault(); if (a.closest('#sheet') && !['doShare', 'nfOk', 'nfEmoji', 'gpPick', 'pickOk', 'sfSave', 'sfCancel', 'sfUndo', 'sfTrade', 'tradeNew', 'pinLen', 'bkLater', 'originNone'].includes(a.dataset.act)) closeSheet(); const f = ACT[a.dataset.act]; if (f) f(a, e); return; }
   const g = e.target.closest('[data-go]'); if (g) { e.preventDefault(); go(g.dataset.go); return; }
   const img = e.target.closest('.pg img'); if (img && img.src) { $('#vImg').src = img.src; $('#viewer').hidden = false; }
 });
@@ -1147,13 +1159,7 @@ function carCalc(c, depth = 0) {
   const end = c.sellDate || todayISO();
   const days = c.buyDate ? Math.max(0, daysBetween(c.buyDate, end)) : null;
   const tCar = tr && tr.carId ? carById(tr.carId) : null;
-  return { buy, exp, cost, sold, sellVal, profit, carried, margin: sold && cost ? profit / cost : null, days, perDay: sold && days ? profit / days : null, tr, tVal: tr ? (+tr.value || 0) : 0, tCar, pending: 0, cashIn: sellVal, src, cashMissing };
-}
-// preço esperado = média entre o preço pedido e o mínimo que aceitas (ou o que estiver preenchido)
-function expectedSale(c) {
-  const a = c.askPrice != null && c.askPrice !== '' ? +c.askPrice : null, m = c.minPrice != null && c.minPrice !== '' ? +c.minPrice : null;
-  if (a != null || m != null) return a != null && m != null ? (a + m) / 2 : a ?? m;
-  const src = tradeSrc(c); return src && src.trade.value != null && src.trade.value !== '' ? +src.trade.value : null; // sem preços: usa a avaliação da troca
+  return { buy, exp, cost, sold, sellVal, profit, carried, margin: sold && cost ? profit / cost : null, days, perDay: sold && days ? profit / days : null, tr, tVal: tr ? (+tr.value || 0) : 0, tCar, cashIn: sellVal, src, cashMissing };
 }
 const dealValue = k => k.tr && k.tVal ? k.cashIn + k.tVal : null; // valor do negócio = dinheiro + avaliação do carro recebido
 function chainOf(c) {
@@ -1175,6 +1181,22 @@ function chainMoney(ch) {
   const tied = lk.sold && !(lk.tr && lk.carried > 0) ? 0 : (lk.sold ? lk.carried : lk.cost);
   return { spent, received, tied, profit: received - spent + tied };
 }
+function sellForm() {
+  const f = S.sf, c = curCar(), m = v => v === '' || v == null ? '' : String(v).replace('.', ',');
+  const ccost = carCalc(c).cost, cash = parseNum(f.cash), aval = parseNum(f.aval);
+  sheet(`<div class="grp"><p><b>💰 ${f.sold ? 'Editar venda' : 'Registar venda'}</b></p><div class="nf">
+    <label>Data da venda</label><input id="sfDate" type="date" value="${esc(f.date)}">
+    <button class="tog${f.trade ? ' on' : ''}" data-act="sfTrade">${f.trade ? '✓ ' : ''}Houve troca (recebeste outro carro)</button>
+    ${f.trade ? `<label>Dinheiro recebido € (0 se foi troca direta)</label><input id="sfCash" inputmode="decimal" value="${esc(m(f.cash))}" placeholder="0">
+      <label>Avaliação do carro que recebeste € (opcional)</label><input id="sfAval" inputmode="decimal" value="${esc(m(f.aval))}" placeholder="quanto vale">
+      <div class="r2">${cash != null && aval != null ? `Valor do negócio: <b>${eur0(cash + aval)}</b> · ` : ''}O carro que recebes fica com o custo de ${eur0(ccost)} − dinheiro recebido.</div>`
+    : `<label>Valor da venda €</label><input id="sfPrice" inputmode="decimal" value="${esc(m(f.price))}" placeholder="0,00">`}
+    <label>Vendido a (opcional)</label><input id="sfTo" value="${esc(f.to)}" placeholder="nome do comprador">
+    <label>Km na venda (opcional)</label><input id="sfKm" inputmode="numeric" value="${esc(f.km)}" placeholder="—">
+  </div><button class="it b" data-act="sfSave">Guardar</button>${f.sold ? '<button class="it red" data-act="sfUndo">Anular venda</button>' : ''}</div><div class="grp"><button class="it" data-act="sfCancel">Cancelar</button></div>`, true);
+}
+function sfRead() { const f = S.sf, v = id => { const e = $('#' + id); return e ? e.value.trim() : undefined; }; if (!f) return; for (const [k, id] of [['date', 'sfDate'], ['cash', 'sfCash'], ['aval', 'sfAval'], ['price', 'sfPrice'], ['to', 'sfTo'], ['km', 'sfKm']]) { const x = v(id); if (x !== undefined) f[k] = x; } }
+function unlinkTrade(a) { const b = a.trade && a.trade.carId && carById(a.trade.carId); if (b && b.fromTrade === a.id) { b.buyPrice = carCalc(b).buy; delete b.fromTrade; b.updated = Date.now(); } if (a.trade) a.trade.carId = null; }
 function syncTrade(a) {
   const b = a.trade && a.trade.carId && carById(a.trade.carId); if (!b) return null;
   b.fromTrade = a.id; b.buyPrice = carCalc(a).carried; if (a.sellDate) b.buyDate = a.sellDate; if (!b.buyFrom && a.sellTo) b.buyFrom = a.sellTo; b.updated = Date.now(); return b;
@@ -1184,7 +1206,7 @@ function carThumb(c) { return c.thumb || 'data:image/svg+xml;utf8,' + encodeURIC
 function statusBadge(c) { const [t, cl] = STATUS[c.status] || STATUS.stock; return `<span class="badge ${cl}">${t}</span>`; }
 function carRow(c) {
   const k = carCalc(c);
-  const ex = expectedSale(c);
+  const ex = potentialSale(c);
   const line = c.status === 'pessoal' ? `Gastos: ${eur0(k.exp)}` : k.sold && k.carried > 0 ? `Custo de ${eur0(k.carried)} passou para a retoma` : k.sold ? `Lucro ${eur0(k.profit)}` : `Investido ${eur0(k.cost)}${ex != null ? ` · potencial ${eur0(ex - k.cost)}` : ''}${k.days != null ? ` · ${k.days} dias` : ''}`;
   return `<button class="row carrow" data-go="#/car/${c.id}"><img class="cth" src="${carThumb(c)}" alt=""><div class="mid"><div class="pl">${esc(fmtPlate(c.plate) || 'sem matrícula')}</div><div class="t">${esc(carName(c))}${c.year ? ` <span class="muted">${esc(String(c.year).slice(0, 4))}</span>` : ''}</div><div class="s">${statusBadge(c)} <span class="${k.sold ? (k.profit >= 0 ? 'pos' : 'neg') : ''}">${line}</span></div>${k.src ? `<div class="s">🔁 retoma do ${esc(fmtPlate(k.src.plate))}</div>` : ''}</div></button>`;
 }
@@ -1240,7 +1262,7 @@ function vGarage() {
   const sold = biz.filter(c => c.status === 'vendido' && (c.sellDate || '').startsWith(String(yr)));
   const stock = biz.filter(c => c.status !== 'vendido');
   const ks = sold.map(carCalc);
-  const profit = sum(ks.map(k => k.profit)), pend = 0;
+  const profit = sum(ks.map(k => k.profit));
   // negócios fechados no ano: uma venda normal, ou uma cadeia de retomas cujo último carro foi vendido neste ano
   const deals = [];
   for (const c of sold) {
@@ -1254,16 +1276,23 @@ function vGarage() {
   const list = S.cars.filter(c => flt === 'todos' || (flt === 'stock' ? ['stock', 'venda'].includes(c.status) : c.status === flt))
     .sort((a, b) => (a.status === 'vendido') - (b.status === 'vendido') || (b.sellDate || b.buyDate || '').localeCompare(a.sellDate || a.buyDate || '') || b.created - a.created);
   let html = '';
-  if (biz.length) html += `<div class="stats"><div class="st tap" data-go="#/lucro/${yr}"><small>Lucro ${yr} ›</small><b class="${profit >= 0 ? 'pos' : 'neg'}">${eur0(profit)}</b>${pend ? `<small>já em dinheiro: <b class="${profit - pend >= 0 ? 'pos' : 'neg'}">${eur0(profit - pend)}</b></small><small>${eur0(pend)} em retomas por vender</small>` : ''}</div><div class="st"><small>Vendidos ${yr}</small><b>${sold.length}</b>${deals.length && deals.length !== sold.length ? `<small>em ${deals.length} negócio${deals.length === 1 ? '' : 's'} fechado${deals.length === 1 ? '' : 's'}</small>` : ''}${sold.length - sum(deals.map(d => d.cars)) > 0 ? `<small>${sold.length - sum(deals.map(d => d.cars))} em trocas ainda abertas</small>` : ''}</div><div class="st"><small>Em stock</small><b>${stock.length}</b><small>${eur0(sum(stock.map(c => carCalc(c).cost)))} investidos</small>${(() => { const wp = stock.filter(c => expectedSale(c) != null), pot = sum(wp.map(c => expectedSale(c) - carCalc(c).cost)), miss = stock.length - wp.length; return wp.length ? `<small>lucro potencial: <b class="${pot >= 0 ? 'pos' : 'neg'}">${eur0(pot)}</b></small>${miss ? `<small>${miss} sem preço pedido/mínimo</small>` : ''}` : stock.length ? '<small>põe o preço pedido e o mínimo para ver o lucro potencial</small>' : ''; })()}</div><div class="st"><small>Média por negócio</small><b>${dd.length ? Math.round(sum(dd) / dd.length) + ' dias' : '—'}</b><small>${deals.length ? 'lucro médio ' + eur0(sum(deals.map(d => d.profit)) / deals.length) : ''}</small><small>${deals.some(d => d.cars > 1) ? 'trocas contam como 1 negócio' : ''}</small></div></div>
+  if (biz.length) html += `<div class="stats"><div class="st tap" data-go="#/lucro/${yr}"><small>Lucro ${yr} ›</small><b class="${profit >= 0 ? 'pos' : 'neg'}">${eur0(profit)}</b></div><div class="st"><small>Vendidos ${yr}</small><b>${sold.length}</b>${deals.length && deals.length !== sold.length ? `<small>em ${deals.length} negócio${deals.length === 1 ? '' : 's'} fechado${deals.length === 1 ? '' : 's'}</small>` : ''}${sold.length - sum(deals.map(d => d.cars)) > 0 ? `<small>${sold.length - sum(deals.map(d => d.cars))} em trocas ainda abertas</small>` : ''}</div><div class="st"><small>Em stock</small><b>${stock.length}</b><small>${eur0(sum(stock.map(c => carCalc(c).cost)))} investidos</small>${(() => { const wp = stock.filter(c => potentialSale(c) != null), pot = sum(wp.map(c => potentialSale(c) - carCalc(c).cost)), miss = stock.length - wp.length; return wp.length ? `<small>lucro potencial: <b class="${pot >= 0 ? 'pos' : 'neg'}">${eur0(pot)}</b></small>${miss ? `<small>${miss} sem preço pedido</small>` : ''}` : stock.length ? '<small>põe o preço pedido para ver o lucro potencial</small>' : ''; })()}</div><div class="st"><small>Média por negócio</small><b>${dd.length ? Math.round(sum(dd) / dd.length) + ' dias' : '—'}</b><small>${deals.length ? 'lucro médio ' + eur0(sum(deals.map(d => d.profit)) / deals.length) : ''}</small><small>${deals.some(d => d.cars > 1) ? 'trocas contam como 1 negócio' : ''}</small></div></div>
   ${years.length > 1 ? `<div class="chips" style="margin-top:8px">${years.map(y => `<button class="chip${y === yr ? ' on' : ''}" data-act="carYear" data-y="${y}">${y}</button>`).join('')}</div>` : ''}`;
   html += `<div class="chips" style="margin:14px 0 8px">${[['todos', 'Todos'], ['stock', 'Em stock'], ['vendido', 'Vendidos'], ['pessoal', 'Pessoais']].map(([k, t]) => `<button class="chip${flt === k ? ' on' : ''}" data-act="carFlt" data-f="${k}">${t}</button>`).join('')}</div>`;
   html += list.length ? `<div class="card">${list.map(carRow).join('')}</div>` : `<div class="empty"><div class="big">🚗</div><p>${S.cars.length ? 'Nenhum carro neste filtro.' : 'Ainda não tens carros. Cria o primeiro: o mais rápido é fotografar o Documento Único.'}</p></div>`;
   html += `<button class="btn pri" data-go="#/car/new">＋ Novo carro</button>`;
-  const loose = sortDocs(S.docs.filter(d => (d.folder === 'carros' || (folderById(d.folder)?.parent === 'carros')) && !carOfDoc(d)));
-  if (loose.length) html += `<h2>Documentos sem carro associado</h2><div class="card">${loose.slice(0, 30).map(d => docRow(d)).join('')}</div>`;
-  const subs = kids('carros');
-  html += `<h2>Todos os documentos por tipo</h2><div class="card">${subs.map(k => `<button class="row chev" data-go="#/f/${k.id}"><span class="em">${k.emoji || '📂'}</span><div class="mid"><div class="t">${esc(k.name)}</div></div><span class="n">${S.docs.filter(d => d.folder === k.id).length}</span></button>`).join('')}</div>
-  <div class="btns"><button class="btn" data-act="garCsv">📊 Exportar tabela (Excel)</button><button class="btn" data-act="newFolder" data-p="carros">＋ Subpasta</button></div>`;
+  const nDocs = S.docs.filter(d => d.folder === 'carros' || folderById(d.folder)?.parent === 'carros').length;
+  const loose = S.docs.filter(d => (d.folder === 'carros' || folderById(d.folder)?.parent === 'carros') && !carOfDoc(d)).length;
+  html += `<div class="card" style="margin-top:12px"><button class="row chev" data-go="#/cdocs"><span class="em">📂</span><div class="mid"><div class="t">Documentos por tipo</div><div class="s">${nDocs} documento${nDocs === 1 ? '' : 's'}${loose ? ` · ${loose} sem carro associado` : ''}</div></div></button>
+   <button class="row" data-act="garCsv"><span class="em">📊</span><div class="mid"><div class="t">Exportar tabela dos carros (Excel)</div></div></button></div>`;
+  $('#view').innerHTML = html;
+}
+function vCarDocs() {
+  setBar('Documentos dos carros', true, false);
+  const loose = sortDocs(S.docs.filter(d => (d.folder === 'carros' || folderById(d.folder)?.parent === 'carros') && !carOfDoc(d)));
+  let html = loose.length ? `<h2>Sem carro associado</h2><div class="card">${loose.slice(0, 50).map(d => docRow(d)).join('')}</div>` : '';
+  html += `<h2>Por tipo</h2><div class="card">${kids('carros').map(k => { const n = S.docs.filter(d => d.folder === k.id).length; return `<button class="row chev" data-go="#/f/${k.id}"><span class="em">${k.emoji || '📂'}</span><div class="mid"><div class="t">${esc(k.name)}</div></div><span class="n">${n}</span></button>`; }).join('')}</div>
+  <button class="btn" data-act="newFolder" data-p="carros">＋ Nova subpasta</button>`;
   $('#view').innerHTML = html;
 }
 
@@ -1274,15 +1303,14 @@ function vCarNew() {
   const dr = carDraftFields(), f = dr.f;
   const inp = (k, lbl, extra = '') => `<div class="f"><label>${lbl}</label><input data-cd="${k}" value="${esc(f[k] ?? '')}" ${extra}></div>`;
   $('#view').innerHTML = `${dr.thumb ? `<img class="carhero" src="${dr.thumb}" alt="">` : ''}
-  <p class="muted">O mais rápido é fotografar o <b>Documento Único</b>: leio a matrícula, a marca, o modelo e o resto. A fotografia do carro serve de capa (tento ler a matrícula, mas numa foto de rua nem sempre consigo).</p>
+  <p class="muted">O mais rápido é fotografar o <b>Documento Único</b>: leio a matrícula, a marca, o modelo e o resto.</p>
   <div class="btns"><button class="btn${dr.dua ? '' : ' pri'}" data-act="carDua">🪪 ${dr.dua ? 'DUA lido ✓' : 'Fotografar DUA'}</button><button class="btn" data-act="carPic">🚗 ${dr.photo ? 'Mudar foto' : 'Foto do carro'}</button></div>
   ${dr.photoOrig ? '<button class="btn" data-act="carTapPlate">📍 Ler a matrícula tocando na foto</button>' : ''}
   <h2>Dados</h2><div class="card form">
    ${inp('plate', 'Matrícula', 'autocapitalize="characters" placeholder="AA-00-BB"')}
    ${inp('brand', 'Marca', 'placeholder="Toyota"')}
    ${inp('model', 'Modelo', 'placeholder="Corolla"')}
-   ${inp('year', '1.ª matrícula', 'type="date"')}
-   <div class="f"><label>Estado</label><select data-cd="status">${Object.entries(STATUS).map(([k, [t]]) => `<option value="${k}"${f.status === k ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+   <div class="f"><label>É carro pessoal</label><span style="flex:1"></span><input type="checkbox" data-cd="pessoal"${f.status === 'pessoal' ? ' checked' : ''}></div>
    ${f.status !== 'pessoal' ? (() => {
       const elig = tradeEligible(null);
       const oa = f.origin && carById(f.origin);
@@ -1293,10 +1321,10 @@ function vCarNew() {
         h += inp('tradeCash', 'Dinheiro recebido €', `inputmode="decimal" placeholder="na venda do ${esc(fmtPlate(a?.plate))}"`) + inp('tradeValue', 'Avaliação deste carro €', 'inputmode="decimal" placeholder="quanto vale (preço esperado)"');
         h += `<div class="f"><label>Custo deste carro</label><span class="ro">${cash != null ? `<b>${eur0(Math.max(0, ca - cash))}</b>` : '—'}</span></div><div class="r2">= custo do ${esc(fmtPlate(a?.plate))} (${eur0(ca)}) − dinheiro recebido${cash != null && cash > ca ? ` · o ${esc(fmtPlate(a?.plate))} dá ${eur0(cash - ca)} de lucro` : ''}</div>`;
       }
-      else h += inp('buyPrice', 'Valor compra €', 'inputmode="decimal" placeholder="0,00"') + inp('buyFrom', 'Comprado a', 'placeholder="—"');
+      else h += inp('buyPrice', 'Valor compra €', 'inputmode="decimal" placeholder="0,00"');
       return h; })() : ''}
-   ${inp('km_in', 'Km', 'inputmode="numeric" placeholder="—"')}
   </div>
+  <p class="muted">A 1.ª matrícula, os km e a quem compraste ficam no separador Dados do carro.</p>
   <button class="btn pri" data-act="carSave">Criar carro</button>
   <button class="btn red" data-act="carCancel">Cancelar</button>`;
 }
@@ -1318,13 +1346,6 @@ function parseDua(text) {
   return out;
 }
 function titleCase(s) { return String(s || '').toLowerCase().replace(/(^|[\s\-\/])([a-zà-ÿ])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(Gti|Tdi|Hdi|Dci|Tsi|Tfsi|Cdi|Crdi|Vti|Gt|Rs|St|Sw|Xdi|D4d|D-4d|Vvt-I)\b/g, x => x.toUpperCase()); }
-async function grayCrop(blob, x0, y0, x1, y1, maxW = 2000) {
-  const im = await loadImg(blob); const W = im.naturalWidth, H = im.naturalHeight;
-  const sx = x0 * W, sy = y0 * H, sw = (x1 - x0) * W, sh = (y1 - y0) * H; const k = Math.min(3, maxW / sw);
-  const c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
-  const x = c.getContext('2d'); x.filter = 'grayscale(1) contrast(1.4)'; x.drawImage(im, sx, sy, sw, sh, 0, 0, c.width, c.height);
-  const out = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9)); c.width = c.height = 0; return out;
-}
 const L2D = { O: '0', Q: '0', D: '0', U: '0', I: '1', L: '1', J: '1', T: '7', Z: '2', S: '5', B: '8', G: '6', A: '4' }, D2L = { 0: 'O', 1: 'I', 2: 'Z', 4: 'A', 5: 'S', 6: 'G', 7: 'T', 8: 'B' };
 const PLATE_FMT = [['L', 'D', 'L'], ['D', 'L', 'D'], ['D', 'D', 'L'], ['L', 'D', 'D']];
 // procura uma matrícula portuguesa (AA-00-AA, 00-AA-00, 00-00-AA, AA-00-00), corrigindo confusões do OCR (O/0, I/1, S/5, B/8…)
@@ -1359,7 +1380,6 @@ function bestPlate(text) {
   }
   return best;
 }
-function plateIn(t) { const b = bestPlate(t); return b && b.sc <= 1.3 ? b.plate : ''; }
 async function cropPrep(blob, x0, y0, x1, y1, outW = 1400) {
   const im = await loadImg(blob); const W = im.naturalWidth, H = im.naturalHeight;
   const sx = Math.max(0, x0 * W), sy = Math.max(0, y0 * H), sw = Math.min(W - sx, (x1 - x0) * W), sh = Math.min(H - sy, (y1 - y0) * H);
@@ -1486,36 +1506,43 @@ function parseNum(v) { if (typeof v === 'number') return v; v = String(v || '').
 const curCar = () => { const m = location.hash.match(/^#\/car\/(.+)$/); return m && carById(m[1]); };
 
 // ---- ficha do carro
+// lucro potencial = o máximo que esperas: preço pedido; sem ele, o mínimo; sem nenhum, a avaliação da troca
+function potentialSale(c) { const n = v => v != null && v !== '' ? +v : null; const src = tradeSrc(c); return n(c.askPrice) ?? n(c.minPrice) ?? (src ? n(src.trade.value) : null); }
+const pct = x => x == null || !isFinite(x) ? '—' : (x * 100).toFixed(0) + '%';
 async function vCar(id) {
   const c = carById(id); if (!c) return go('#/f/carros');
   setBar(fmtPlate(c.plate) || carName(c), true, false);
   const k = carCalc(c), tab = S.carTab, docs = docsOfCar(c), pess = c.status === 'pessoal';
+  const pot = !k.sold ? potentialSale(c) : null, potP = pot != null ? pot - k.cost : null;
   let html = `<div class="carhead"><img class="cimg" src="${c.photo ? '' : carThumb(c)}" data-cphoto="${c.photo || ''}" data-act="carPhotoAct" alt="">
    <div class="cinfo"><div class="plate">${esc(fmtPlate(c.plate) || '—')}</div><div class="t">${esc(carName(c))}</div><div class="s">${esc([c.year ? String(c.year).slice(0, 4) : '', c.fuel, c.cc ? c.cc + ' cm³' : ''].filter(Boolean).join(' · '))}</div>
    <select data-car="status" class="stsel">${Object.entries(STATUS).map(([s, [t]]) => `<option value="${s}"${c.status === s ? ' selected' : ''}>${t}</option>`).join('')}</select></div></div>`;
-  if (!pess) html += `<div class="profit ${k.sold && !(k.carried > 0) ? (k.profit >= 0 ? 'pos' : 'neg') : ''}"><div><small>${k.sold ? (k.carried > 0 ? 'Custo passou para a retoma' : 'Lucro') : 'Investido até agora'}</small><b>${k.sold ? (k.carried > 0 ? eur0(k.carried) : eur0(k.profit)) : eur0(k.cost)}</b></div><div><small>${k.sold ? 'Margem' : 'Dias em stock'}</small><b>${k.sold ? (k.margin != null && !(k.carried > 0) ? Math.round(k.margin * 100) + '%' : '—') : (k.days ?? '—')}</b></div><div><small>${k.sold ? 'Dias até vender' : 'Preço pedido'}</small><b>${k.sold ? (k.days ?? '—') : (c.askPrice ? eur0(c.askPrice) : '—')}</b></div></div>`;
+  if (!pess) {
+    const cell = (lbl, val, cls = '', sub = '') => `<div><small>${lbl}</small><b class="${cls}">${val}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+    html += `<div class="profit">${k.sold
+      ? (k.carried > 0 ? cell('Passou para a retoma', eur0(k.carried)) + cell('Lucro', eur0(k.profit)) : cell('Lucro', eur0(k.profit), k.profit >= 0 ? 'pos' : 'neg') + cell('Margem', pct(k.margin), k.profit >= 0 ? 'pos' : 'neg'))
+      : cell('Investido', eur0(k.cost)) + cell('Lucro potencial', potP != null ? eur0(potP) : '—', potP != null ? (potP >= 0 ? 'pos' : 'neg') : '', potP != null && k.cost ? 'margem ' + pct(potP / k.cost) : '')}${cell(k.sold ? 'Dias até vender' : 'Dias em stock', k.days ?? '—')}</div>`;
+  }
   html += `<div class="seg">${[['contas', pess ? 'Gastos' : 'Contas'], ['docs', `Documentos (${docs.length})`], ['dados', 'Dados']].map(([t, n]) => `<button class="${tab === t ? 'on' : ''}" data-act="carTab" data-t="${t}">${n}</button>`).join('')}</div>`;
   const inp = (key, lbl, extra = '', val) => `<div class="f"><label>${lbl}</label><input data-car="${key}" value="${esc(val ?? c[key] ?? '')}" ${extra}></div>`;
   const money = key => (c[key] != null && c[key] !== '' ? String(Number(c[key]).toFixed(2)).replace('.', ',') : '');
   if (tab === 'contas') {
     const ch = chainOf(c);
     if (ch.length > 1) {
-      const sold = ch.filter(x => carCalc(x).sold), last = ch[ch.length - 1], lk = carCalc(last);
-      const tot = sum(sold.map(x => carCalc(x).profit));
-      html += `<div class="sec s-trade"><div class="sh"><span>🔁 Cadeia de retomas</span><b>${eur0(tot)}</b></div>
-       ${ch.map((x, i) => { const kx = carCalc(x); return `<button class="row${x === c ? ' cur' : ''}" data-go="#/car/${x.id}"><span class="em">${i + 1}</span><div class="mid"><div class="t">${esc(fmtPlate(x.plate) || 'sem matrícula')} · ${esc(carName(x))}</div><div class="s">custo ${eur0(kx.cost)} · ${kx.sold ? (kx.tr ? `${dealValue(kx) != null ? `negócio ${eur0(dealValue(kx))} = ` : ''}${eur0(kx.sellVal)} + carro${kx.carried > 0 ? ` · ${eur0(kx.carried)} passam ao seguinte` : ''}` : `vendido por ${eur0(kx.sellVal)}`) : 'por vender'}</div></div><b class="${kx.sold ? (kx.profit >= 0 ? 'pos' : 'neg') : ''}">${kx.sold ? eur0(kx.profit) : '—'}</b></button>`; }).join('')}
-       ${(() => { const m = chainMoney(ch); return `<div class="money"><div class="r"><span>💸 Gasto (compras e despesas)</span><b>${eur0(m.spent)}</b></div><div class="r"><span>💰 Recebido (já no bolso)</span><b>${eur0(m.received)}</b></div><div class="r"><span>🚗 Ainda empatado em carros</span><b>${eur0(m.tied)}</b></div><div class="r big"><span>📈 Lucro</span><b class="${m.profit >= 0 ? 'pos' : 'neg'}">${eur0(m.profit)}</b></div><div class="r2">Lucro = recebido − gasto + empatado. ${m.tied > 0 ? `O que receberes pelo ${esc(fmtPlate(last.plate) || 'último carro')} acima de ${eur0(m.tied)} (mais as despesas dele) é lucro.` : ''}</div></div>`; })()}
-       <div class="r2">${lk.sold ? 'Cadeia fechada: este é o lucro real de todas as trocas.' : `O ${esc(fmtPlate(last.plate) || 'último carro')} ainda está por vender, com ${eur0(lk.cost)} de custo acumulado. O resto do lucro da cadeia aparece quando o venderes.`}</div></div>`;
+      const last = ch[ch.length - 1], lk = carCalc(last), m = chainMoney(ch);
+      html += `<div class="sec s-trade"><div class="sh"><span>🔁 Troca: ${ch.map(x => esc(carName(x) !== 'Carro' ? carName(x) : fmtPlate(x.plate))).join(' → ')}</span></div>
+       ${ch.map((x, i) => { const kx = carCalc(x); return `<button class="row${x === c ? ' cur' : ''}" data-go="#/car/${x.id}"><span class="em">${i + 1}</span><div class="mid"><div class="t">${esc(fmtPlate(x.plate) || 'sem matrícula')} · ${esc(carName(x))}</div><div class="s">custo ${eur0(kx.cost)} · ${kx.sold ? (kx.tr ? `recebido ${eur0(kx.cashIn)} + carro` : `vendido por ${eur0(kx.sellVal)}`) : 'por vender'}</div></div><b class="${kx.sold ? (kx.profit >= 0 ? 'pos' : 'neg') : ''}">${kx.sold ? eur0(kx.profit) : '—'}</b></button>`; }).join('')}
+       <div class="money"><div class="r"><span>💸 Gasto</span><b>${eur0(m.spent)}</b></div><div class="r"><span>💰 Recebido (já no bolso)</span><b>${eur0(m.received)}</b></div><div class="r"><span>🚗 Ainda empatado</span><b>${eur0(m.tied)}</b></div><div class="r big"><span>📈 Lucro da troca</span><b class="${m.profit >= 0 ? 'pos' : 'neg'}">${eur0(m.profit)}</b></div>
+       <div class="r2">Lucro = recebido − gasto + empatado.${lk.sold ? ' Troca fechada: é o lucro real.' : ` O que receberes pelo ${esc(carName(last) !== 'Carro' ? carName(last) : fmtPlate(last.plate))} acima de ${eur0(m.tied)} é lucro.`}</div></div></div>`;
     }
     if (!pess) {
       html += `<div class="sec s-buy"><div class="sh"><span>🛒 Compra</span><b>${eur0(k.buy)}</b></div><div class="form">${inp('buyDate', 'Data', 'type="date"')}`;
-      if (k.src) { const ks = carCalc(k.src); html += `<div class="f"><label>Custo</label><span class="ro"><b>${eur0(k.buy)}</b></span></div><div class="r2">= custo do ${esc(fmtPlate(k.src.plate))} (${eur0(ks.cost)}) − dinheiro recebido (${eur0(ks.sellVal)})${ks.tVal ? `<br>Avaliação combinada na troca: ${eur0(ks.tVal)} (só registo, não entra nas contas)` : ''}</div><button class="row chev" data-go="#/car/${k.src.id}"><span class="em">🔁</span><div class="mid"><div class="t">Recebido em retoma do ${esc(fmtPlate(k.src.plate))}</div><div class="s">Muda o dinheiro recebido ou as despesas lá e o custo acompanha</div></div></button>`; }
+      if (k.src) html += `<button class="row chev" data-go="#/car/${k.src.id}"><span class="em">🔁</span><div class="mid"><div class="t">Custo ${eur0(k.buy)} · herdado do ${esc(carName(k.src) !== 'Carro' ? carName(k.src) : fmtPlate(k.src.plate))}</div><div class="s">custo dele (${eur0(carCalc(k.src).cost)}) − dinheiro recebido (${eur0(carCalc(k.src).cashIn)})</div></div></button>`;
       else {
         html += inp('buyPrice', 'Valor €', 'inputmode="decimal" placeholder="0,00"', money('buyPrice'));
-        const elig = tradeEligible(c);
-        if (elig.length) html += `<button class="row chev pick" data-act="pickFromLink"><span class="em">🔁</span><div class="mid"><div class="t">Foi retoma?</div><div class="s">Toca para escolher na garagem o carro que vendeste</div></div></button>`;
+        if (tradeEligible(c).length) html += `<button class="row chev pick" data-act="pickFromLink"><span class="em">🔁</span><div class="mid"><div class="t">Foi retoma?</div><div class="s">Escolhe na garagem o carro que deste na troca</div></div></button>`;
       }
-      html += `${inp('buyFrom', 'Comprado a', 'placeholder="—"')}${inp('km_in', 'Km', 'inputmode="numeric" placeholder="—"')}</div></div>`;
+      html += `</div></div>`;
     }
     html += `<div class="sec s-exp"><div class="sh"><span>🔧 ${pess ? 'Gastos' : 'Despesas'}</span><b>${eur0(k.exp)}</b></div>${(c.expenses || []).map((e, i) => `<div class="exp">
       <input class="ed" data-exp="desc" data-i="${i}" value="${esc(e.desc || '')}" placeholder="Descrição">
@@ -1525,40 +1552,24 @@ async function vCar(id) {
       <span class="eb">${e.docId && docById(e.docId) ? `<button data-go="#/d/${e.docId}" aria-label="Ver fatura">📎 fatura</button>` : ''}<button data-act="expDel" data-i="${i}" aria-label="Apagar">✕</button></span></div>`).join('') || '<div class="row muted">Ainda sem despesas</div>'}
       <button class="addl" data-act="expAdd">＋ Adicionar despesa</button></div>`;
     if (!pess) {
-      const tr = c.trade || {};
-      html += `<div class="sec s-sell"><div class="sh"><span>💰 Venda</span><b>${k.sold ? eur0(dealValue(k) ?? k.sellVal) : '—'}</b></div>${k.sold && k.tr ? `<div class="r2">${eur0(k.cashIn)} em dinheiro + ${k.tCar ? esc(carName(k.tCar)) : 'carro'}${k.tVal ? ` avaliado em ${eur0(k.tVal)}` : ''}</div>` : ''}<div class="form">
-        ${k.sold ? '' : inp('askPrice', 'Preço pedido €', 'inputmode="decimal" placeholder="—"', money('askPrice')) + inp('minPrice', 'Mínimo aceito €', 'inputmode="decimal" placeholder="—"', money('minPrice'))}
-        ${inp('sellDate', 'Data venda', 'type="date"')}
-        <div class="f"><label>Houve retoma?</label><span style="flex:1"></span><input type="checkbox" data-car="tradeOn"${tr.on ? ' checked' : ''}></div>
-        ${tr.on ? `${inp('tradeCash', 'Dinheiro recebido €', 'inputmode="decimal" placeholder="0,00 (negativo se pagaste tu)"', tr.cash != null ? String(Number(tr.cash).toFixed(2)).replace('.', ',') : '')}
-          ${k.cashMissing ? '<div class="r2">⚠️ Dinheiro recebido vazio: a contar como troca direta (0 €). Se recebeste dinheiro, escreve-o acima.</div>' : ''}
-          ${inp('tradeValue', 'Avaliação do carro recebido €', 'inputmode="decimal" placeholder="quanto vale o carro que recebeste"', tr.value != null ? String(Number(tr.value).toFixed(2)).replace('.', ',') : '')}
-          <div class="f"><label>Valor do negócio</label><span class="ro">${dealValue(k) != null ? `<b>${eur0(dealValue(k))}</b>` : '—'}</span></div>
-          <div class="f"><label>${k.carried > 0 ? 'Passa para a retoma' : 'Lucro já garantido'}</label><span class="ro">${k.sold ? `<b>${eur0(k.carried > 0 ? k.carried : k.profit)}</b>` : '—'}</span></div>`
-          : inp('sellPrice', 'Valor venda €', 'inputmode="decimal" placeholder="—"', money('sellPrice'))}
-        ${inp('sellTo', 'Vendido a', 'placeholder="—"')}${inp('km_out', 'Km venda', 'inputmode="numeric" placeholder="—"')}</div>
-        ${tr.on ? (k.tCar ? `<button class="row chev" data-go="#/car/${k.tCar.id}"><span class="em">🔁</span><div class="mid"><div class="t">Carro da retoma: ${esc(fmtPlate(k.tCar.plate) || 'sem matrícula')} ${esc(carName(k.tCar))}</div><div class="s">${carCalc(k.tCar).sold ? 'já vendido' : 'por vender'}</div></div></button>`
-          : `<button class="addl" data-act="pickTradeCar">🚗 Escolher da garagem o carro da retoma</button>`) : ''}
-      </div>`;
-      const byCat = {}; for (const e of c.expenses || []) byCat[e.cat || 'Outros'] = (byCat[e.cat || 'Outros'] || 0) + (+e.amount || 0);
-      html += `<div class="sec s-sum"><div class="sh"><span>📊 Resumo</span><b class="${k.sold ? (k.profit >= 0 ? 'pos' : 'neg') : ''}">${k.sold ? eur0(k.profit) : ''}</b></div><div class="sum">
-       <div class="r"><span>Compra${k.src ? ' (retoma)' : ''}</span><b>${eur0(k.buy)}</b></div>
-       <div class="r"><span>Despesas</span><b>${eur0(k.exp)}</b></div>
-       ${Object.entries(byCat).map(([n, v]) => `<div class="r sub"><span>${esc(n)}</span><span>${eur0(v)}</span></div>`).join('')}
-       <div class="r big"><span>Custo total</span><b>${eur0(k.cost)}</b></div>
-       ${k.sold ? `${k.tr ? `${dealValue(k) != null ? `<div class="r"><span>Venda (valor do negócio)</span><b>${eur0(dealValue(k))}</b></div><div class="r sub"><span>${eur0(k.cashIn)} em dinheiro + ${k.tCar ? esc(carName(k.tCar)) : 'carro'} avaliado em ${eur0(k.tVal)}</span><span></span></div>` : ''}<div class="r"><span>💰 Dinheiro recebido (já no bolso)</span><b>${eur0(k.cashIn)}</b></div>
-       ${k.carried > 0 ? `<div class="r big"><span>Passa para o carro da retoma</span><b>${eur0(k.carried)}</b></div><div class="r sub"><span>Este carro não dá lucro nem prejuízo: o custo que o dinheiro não cobriu passa para ${k.tCar ? esc(fmtPlate(k.tCar.plate) || 'a retoma') : 'a retoma'}. O lucro aparece quando a venderes.</span><span></span></div>` : ''}`
-        : `<div class="r"><span>Venda</span><b>${eur0(k.sellVal)}</b></div>`}
-       <div class="r big ${k.profit >= 0 ? 'pos' : 'neg'}"><span>Lucro${k.tr ? ' deste carro' : ''}</span><b>${eur0(k.profit)}</b></div>
-       ${k.carried > 0 ? '' : `<div class="r"><span>Margem sobre o custo</span><b>${k.margin != null ? (k.margin * 100).toFixed(1).replace('.', ',') + '%' : '—'}</b></div>`}
-       ${k.days != null ? `<div class="r"><span>Dias em stock</span><b>${k.days}</b></div>${k.perDay != null ? `<div class="r"><span>Lucro por dia</span><b>${eur0(k.perDay)}</b></div>` : ''}` : ''}
-       ${k.src ? `<div class="r sub"><span>Inclui o resultado da troca com o ${esc(fmtPlate(k.src.plate))}</span><span></span></div>` : ''}`
-        : `<div class="r"><span>Vender acima de</span><b>${eur0(k.cost)}</b></div><div class="r sub"><span>para não perder dinheiro</span><span></span></div>
-       ${!c.askPrice && !c.minPrice && expectedSale(c) != null ? `<div class="r"><span>Lucro potencial (pela avaliação de ${eur0(expectedSale(c))})</span><b class="${expectedSale(c) - k.cost >= 0 ? 'pos' : 'neg'}">${eur0(expectedSale(c) - k.cost)}</b></div><div class="r sub"><span>Quando puseres o preço pedido e o mínimo, passa a usar esses</span><span></span></div>` : ''}
-       ${expectedSale(c) != null && c.askPrice && c.minPrice ? `<div class="r"><span>Lucro potencial (média)</span><b class="${expectedSale(c) - k.cost >= 0 ? 'pos' : 'neg'}">${eur0(expectedSale(c) - k.cost)}</b></div>` : ''}
-       ${c.askPrice ? `<div class="r"><span>Lucro ao preço pedido</span><b class="${c.askPrice - k.cost >= 0 ? 'pos' : 'neg'}">${eur0(c.askPrice - k.cost)}</b></div>` : ''}
-       ${c.minPrice ? `<div class="r"><span>Lucro ao preço mínimo</span><b class="${c.minPrice - k.cost >= 0 ? 'pos' : 'neg'}">${eur0(c.minPrice - k.cost)}</b></div>` : ''}
-       ${k.days != null ? `<div class="r"><span>Dias em stock</span><b>${k.days}</b></div>` : ''}`}
+      html += `<div class="sec s-sell"><div class="sh"><span>💰 Venda</span><b>${k.sold ? eur0(dealValue(k) ?? k.sellVal) : '—'}</b></div>`;
+      if (!k.sold) html += `<div class="form">${inp('askPrice', 'Preço pedido €', 'inputmode="decimal" placeholder="—"', money('askPrice'))}${inp('minPrice', 'Mínimo aceito €', 'inputmode="decimal" placeholder="—"', money('minPrice'))}</div><button class="addl" data-act="sellOpen">💰 Registar venda</button></div>`;
+      else {
+        html += `<div class="sum"><div class="r"><span>Vendido a ${fmtDate(c.sellDate) || '—'}${c.sellTo ? ' · ' + esc(c.sellTo) : ''}</span><span></span></div>
+          ${k.tr ? `<div class="r"><span>${eur0(k.cashIn)} em dinheiro + ${k.tCar ? esc(carName(k.tCar)) : 'carro'}${k.tVal ? ` avaliado em ${eur0(k.tVal)}` : ''}</span><span></span></div>${k.cashMissing ? '<div class="r2">⚠️ Sem dinheiro registado: conta como troca direta (0 €).</div>' : ''}` : ''}</div>
+          ${k.tr ? (k.tCar ? `<button class="row chev" data-go="#/car/${k.tCar.id}"><span class="em">🔁</span><div class="mid"><div class="t">Carro da retoma: ${esc(fmtPlate(k.tCar.plate) || 'sem matrícula')} ${esc(carName(k.tCar))}</div><div class="s">${carCalc(k.tCar).sold ? 'já vendido' : 'por vender'}</div></div></button>` : '<button class="addl" data-act="pickTradeCar">🚗 Escolher da garagem o carro da retoma</button>') : ''}
+          <button class="addl" data-act="sellOpen">✏️ Editar venda</button></div>`;
+      }
+      html += `<div class="sec s-sum"><div class="sh"><span>📊 Resumo</span></div><div class="sum">
+       <div class="r"><span>Custo total</span><b>${eur0(k.cost)}</b></div>
+       ${k.sold ? `<div class="r"><span>${k.tr && dealValue(k) != null ? 'Venda (valor do negócio)' : 'Venda'}</span><b>${eur0(k.tr && dealValue(k) != null ? dealValue(k) : k.sellVal)}</b></div>
+         ${k.carried > 0 ? `<div class="r"><span>Passou para ${k.tCar ? esc(carName(k.tCar)) : 'a retoma'}</span><b>${eur0(k.carried)}</b></div>` : ''}
+         <div class="r big ${k.profit >= 0 ? 'pos' : 'neg'}"><span>Lucro${k.tr ? ' deste carro' : ''}</span><b>${eur0(k.profit)}</b></div>
+         ${k.carried > 0 ? '<div class="r2">O lucro aparece quando venderes o carro da retoma.</div>' : `<div class="r"><span>Margem</span><b class="${k.profit >= 0 ? 'pos' : 'neg'}">${pct(k.margin)}</b></div>`}`
+       : `<div class="r big ${potP != null ? (potP >= 0 ? 'pos' : 'neg') : ''}"><span>Lucro potencial${pot != null ? ` (a ${eur0(pot)})` : ''}</span><b>${potP != null ? eur0(potP) : '—'}</b></div>
+         <div class="r"><span>Margem potencial</span><b>${potP != null && k.cost ? pct(potP / k.cost) : '—'}</b></div>
+         ${c.minPrice && c.askPrice ? `<div class="r2">Ao preço mínimo (${eur0(+c.minPrice)}): ${eur0(c.minPrice - k.cost)} · ${k.cost ? pct((c.minPrice - k.cost) / k.cost) : '—'}</div>` : ''}
+         ${pot == null ? '<div class="r2">Põe o preço pedido para ver o lucro potencial.</div>' : ''}`}
       </div></div>`;
     }
     html += `<button class="btn" data-act="carCsv">📊 Exportar contas (Excel)</button>`;
@@ -1575,7 +1586,7 @@ async function vCar(id) {
   } else {
     html += `<div class="sec s-data"><div class="sh"><span>🪪 Dados do carro</span></div><div class="form">${inp('plate', 'Matrícula', 'autocapitalize="characters"')}${inp('brand', 'Marca')}${inp('model', 'Modelo')}${inp('version', 'Versão', 'placeholder="—"')}${inp('year', '1.ª matrícula', 'type="date"')}
      <div class="f"><label>Combustível</label><select data-car="fuel"><option value="">—</option>${['Gasolina', 'Gasóleo', 'Híbrido', 'Elétrico', 'GPL'].map(x => `<option${c.fuel === x ? ' selected' : ''}>${x}</option>`).join('')}</select></div>
-     ${inp('cc', 'Cilindrada cm³', 'inputmode="numeric" placeholder="—"')}${inp('vin', 'VIN / quadro', 'autocapitalize="characters" placeholder="—"')}${inp('color', 'Cor', 'placeholder="—"')}
+     ${inp('cc', 'Cilindrada cm³', 'inputmode="numeric" placeholder="—"')}${inp('buyFrom', 'Comprado a', 'placeholder="—"')}${inp('km_in', 'Km na compra', 'inputmode="numeric" placeholder="—"')}${c.status === 'vendido' ? inp('km_out', 'Km na venda', 'inputmode="numeric" placeholder="—"') : ''}${inp('vin', 'VIN / quadro', 'autocapitalize="characters" placeholder="—"')}${inp('color', 'Cor', 'placeholder="—"')}
      <div class="f col"><label>Notas</label><textarea data-car="notes" rows="3" placeholder="Estado, defeitos, o que falta fazer…">${esc(c.notes || '')}</textarea></div></div></div>
      <div class="btns"><button class="btn" data-act="carPhotoNew">📷 Mudar fotografia</button><button class="btn" data-act="carDuaRead">🪪 Ler o DUA</button></div>
      <button class="btn red" data-act="carDel">Apagar carro</button><p class="muted">Apagar o carro não apaga os documentos dele.</p>`;
@@ -1585,24 +1596,18 @@ async function vCar(id) {
 }
 async function carChange(el) {
   if (el.dataset.cd) {
-    const dr = carDraftFields(), k = el.dataset.cd; dr.f[k] = el.value;
+    const dr = carDraftFields(), k = el.dataset.cd;
+    if (k === 'pessoal') { dr.f.status = el.checked ? 'pessoal' : 'stock'; return vCarNew(); }
+    dr.f[k] = el.value;
     if (k === 'origin' && el.value) { const a = carById(el.value); if (a?.trade?.cash != null && !dr.f.tradeCash) dr.f.tradeCash = String(a.trade.cash).replace('.', ','); if (a?.sellDate && !dr.f.buyDate) dr.f.buyDate = a.sellDate; }
     if (k === 'status' || k === 'origin' || k === 'tradeCash') vCarNew(); return;
   }
   const c = curCar(); if (!c) return;
-  if (el.dataset.car === 'fromLink') {
-    const a = el.value && carById(el.value); if (!a) return;
-    if (await linkTrade(a, c, null, null)) { await saveCar(c); toast(`Ligado como retoma do ${fmtPlate(a.plate)}`); } return vCar(c.id);
-  }
-  if (el.dataset.car && el.dataset.car.startsWith('trade')) {
-    const key = el.dataset.car; c.trade ||= { on: false, cash: null, value: null, carId: null };
-    if (key === 'tradeOn') { c.trade.on = el.checked; if (el.checked && c.trade.cash == null && c.sellPrice != null && c.sellPrice !== '') c.trade.cash = +c.sellPrice; if (el.checked && !c.trade.carId) setTimeout(() => ACT.pickTradeCar(), 250); }
-    else if (key === 'tradeCash' || key === 'tradeValue') c.trade[key === 'tradeCash' ? 'cash' : 'value'] = el.value.trim() ? parseNum(el.value) : null;
-    else if (key === 'tradeLink') { if (!el.value) return; const b = carById(el.value); if (!b) return; await linkTrade(c, b, c.trade.value, c.trade.cash); return vCar(c.id); }
-    const kk = carCalc(c);
-    c.sellPrice = c.trade.on ? (kk.sold ? kk.sellVal : null) : c.sellPrice;
-    if (c.trade.on && kk.sold && c.status !== 'vendido') { c.status = 'vendido'; if (!c.sellDate) c.sellDate = todayISO(); toast('Marcado como vendido'); }
-    syncTrade(c); await saveCar(c); return vCar(c.id);
+  if (el.dataset.car === 'status') { // vender ou anular passa sempre pelo formulário da venda
+    const v = el.value, sold = carCalc(c).sold;
+    if (v === 'vendido' && !sold) { el.value = c.status; return ACT.sellOpen(); }
+    if (v !== 'vendido' && sold) { el.value = c.status; if (!confirm('Anular a venda deste carro?')) return; unlinkTrade(c); c.sellDate = null; c.sellPrice = null; c.sellTo = ''; c.trade = { on: false, cash: null, value: null, carId: null }; }
+    c.status = v; await saveCar(c); return vCar(c.id);
   }
   if (el.dataset.car) {
     const key = el.dataset.car; let v = el.value;
@@ -1662,6 +1667,32 @@ Object.assign(ACT, {
     }, carDraftFields().f.origin ? `<button class="it" data-act="originNone">Não, foi uma compra normal</button>` : '');
   },
   originNone: () => { closeSheet(); const dr = carDraftFields(); delete dr.f.origin; vCarNew(); },
+  sellOpen: () => {
+    const c = curCar(), tr = c.trade && c.trade.on ? c.trade : null, sold = carCalc(c).sold;
+    S.sf = { date: c.sellDate || todayISO(), to: c.sellTo || '', km: c.km_out || '', trade: !!tr, price: !tr && c.sellPrice != null ? c.sellPrice : '', cash: tr && tr.cash != null ? tr.cash : '', aval: tr && tr.value != null ? tr.value : '', sold };
+    sellForm();
+  },
+  sfTrade: () => { sfRead(); S.sf.trade = !S.sf.trade; sellForm(); },
+  sfCancel: () => { S.sf = null; closeSheet(); },
+  sfSave: async () => {
+    sfRead(); const c = curCar(), f = S.sf;
+    if (!f.trade && (f.price === '' || f.price == null)) return toast('Escreve o valor da venda');
+    const linked = c.trade && c.trade.on && c.trade.carId && carById(c.trade.carId);
+    if (!f.trade && linked) { if (!confirm(`O ${fmtPlate(linked.plate)} deixa de estar ligado como retoma deste carro. Continuar?`)) return; unlinkTrade(c); }
+    c.sellDate = f.date || todayISO(); c.sellTo = f.to; c.km_out = f.km; c.status = 'vendido';
+    if (f.trade) {
+      c.trade ||= { carId: null };
+      Object.assign(c.trade, { on: true, cash: f.cash === '' ? 0 : parseNum(f.cash), value: f.aval === '' ? null : parseNum(f.aval) });
+      c.sellPrice = c.trade.cash; syncTrade(c);
+    } else { c.trade = { on: false, cash: null, value: null, carId: null }; c.sellPrice = parseNum(f.price); }
+    await saveCar(c); S.sf = null; closeSheet(); toast('Venda registada'); vCar(c.id);
+    if (f.trade && !(c.trade.carId && carById(c.trade.carId))) setTimeout(() => ACT.pickTradeCar(), 300);
+  },
+  sfUndo: async () => {
+    const c = curCar(); if (!confirm('Anular a venda? O carro volta a ficar em stock.')) return;
+    unlinkTrade(c); c.status = 'stock'; c.sellDate = null; c.sellPrice = null; c.sellTo = ''; c.trade = { on: false, cash: null, value: null, carId: null };
+    await saveCar(c); S.sf = null; closeSheet(); toast('Venda anulada'); vCar(c.id);
+  },
   tradeNew: async () => {
     closeSheet(); const a = curCar(); a.trade ||= { on: true };
     const b = { id: uid(), created: Date.now(), expenses: [], status: 'stock', plate: '', brand: '', model: '', fromTrade: a.id, buyPrice: carCalc(a).carried, buyDate: a.sellDate || todayISO(), buyFrom: a.sellTo || '' };
