@@ -1,6 +1,6 @@
 'use strict';
 /* Arquivo — arquivo de documentos em papel. Tudo fica guardado só neste dispositivo. */
-const VERSION = '1.13';
+const VERSION = '1.14';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1195,12 +1195,21 @@ function vGarage() {
   const sold = biz.filter(c => c.status === 'vendido' && (c.sellDate || '').startsWith(String(yr)));
   const stock = biz.filter(c => c.status !== 'vendido');
   const ks = sold.map(carCalc);
-  const profit = sum(ks.map(k => k.profit)), dd = ks.map(k => k.days).filter(x => x != null), pend = sum(ks.map(k => k.pending));
+  const profit = sum(ks.map(k => k.profit)), pend = 0;
+  // negócios fechados no ano: uma venda normal, ou uma cadeia de retomas cujo último carro foi vendido neste ano
+  const deals = [];
+  for (const c of sold) {
+    const ch = chainOf(c), last = ch[ch.length - 1];
+    if (last !== c || (c.trade && c.trade.on)) continue; // só conta quando a cadeia fecha (venda sem nova retoma)
+    const root = ch[0], dprofit = sum(ch.map(x => carCalc(x).profit || 0));
+    deals.push({ profit: dprofit, days: root.buyDate && c.sellDate ? Math.max(0, daysBetween(root.buyDate, c.sellDate)) : null, cars: ch.length });
+  }
+  const dd = deals.map(d => d.days).filter(x => x != null);
   const flt = S.carFilter;
   const list = S.cars.filter(c => flt === 'todos' || (flt === 'stock' ? ['stock', 'venda'].includes(c.status) : c.status === flt))
     .sort((a, b) => (a.status === 'vendido') - (b.status === 'vendido') || (b.sellDate || b.buyDate || '').localeCompare(a.sellDate || a.buyDate || '') || b.created - a.created);
   let html = '';
-  if (biz.length) html += `<div class="stats"><div class="st"><small>Lucro ${yr}</small><b class="${profit >= 0 ? 'pos' : 'neg'}">${eur0(profit)}</b>${pend ? `<small>já em dinheiro: <b class="${profit - pend >= 0 ? 'pos' : 'neg'}">${eur0(profit - pend)}</b></small><small>${eur0(pend)} em retomas por vender</small>` : ''}</div><div class="st"><small>Vendidos ${yr}</small><b>${sold.length}</b></div><div class="st"><small>Em stock</small><b>${stock.length}</b><small>${eur0(sum(stock.map(c => carCalc(c).cost)))} investidos</small>${(() => { const wp = stock.filter(c => expectedSale(c) != null), pot = sum(wp.map(c => expectedSale(c) - carCalc(c).cost)), miss = stock.length - wp.length; return wp.length ? `<small>lucro potencial: <b class="${pot >= 0 ? 'pos' : 'neg'}">${eur0(pot)}</b></small>${miss ? `<small>${miss} sem preço pedido/mínimo</small>` : ''}` : stock.length ? '<small>põe o preço pedido e o mínimo para ver o lucro potencial</small>' : ''; })()}</div><div class="st"><small>Média até vender</small><b>${dd.length ? Math.round(sum(dd) / dd.length) + ' dias' : '—'}</b><small>${sold.length ? 'lucro médio ' + eur0(profit / sold.length) : ''}</small></div></div>
+  if (biz.length) html += `<div class="stats"><div class="st"><small>Lucro ${yr}</small><b class="${profit >= 0 ? 'pos' : 'neg'}">${eur0(profit)}</b>${pend ? `<small>já em dinheiro: <b class="${profit - pend >= 0 ? 'pos' : 'neg'}">${eur0(profit - pend)}</b></small><small>${eur0(pend)} em retomas por vender</small>` : ''}</div><div class="st"><small>Vendidos ${yr}</small><b>${sold.length}</b>${deals.length && deals.length !== sold.length ? `<small>em ${deals.length} negócio${deals.length === 1 ? '' : 's'} fechado${deals.length === 1 ? '' : 's'}</small>` : ''}${sold.length - sum(deals.map(d => d.cars)) > 0 ? `<small>${sold.length - sum(deals.map(d => d.cars))} em trocas ainda abertas</small>` : ''}</div><div class="st"><small>Em stock</small><b>${stock.length}</b><small>${eur0(sum(stock.map(c => carCalc(c).cost)))} investidos</small>${(() => { const wp = stock.filter(c => expectedSale(c) != null), pot = sum(wp.map(c => expectedSale(c) - carCalc(c).cost)), miss = stock.length - wp.length; return wp.length ? `<small>lucro potencial: <b class="${pot >= 0 ? 'pos' : 'neg'}">${eur0(pot)}</b></small>${miss ? `<small>${miss} sem preço pedido/mínimo</small>` : ''}` : stock.length ? '<small>põe o preço pedido e o mínimo para ver o lucro potencial</small>' : ''; })()}</div><div class="st"><small>Média por negócio</small><b>${dd.length ? Math.round(sum(dd) / dd.length) + ' dias' : '—'}</b><small>${deals.length ? 'lucro médio ' + eur0(sum(deals.map(d => d.profit)) / deals.length) : ''}</small><small>${deals.some(d => d.cars > 1) ? 'trocas contam como 1 negócio' : ''}</small></div></div>
   ${years.length > 1 ? `<div class="chips" style="margin-top:8px">${years.map(y => `<button class="chip${y === yr ? ' on' : ''}" data-act="carYear" data-y="${y}">${y}</button>`).join('')}</div>` : ''}`;
   html += `<div class="chips" style="margin:14px 0 8px">${[['todos', 'Todos'], ['stock', 'Em stock'], ['vendido', 'Vendidos'], ['pessoal', 'Pessoais']].map(([k, t]) => `<button class="chip${flt === k ? ' on' : ''}" data-act="carFlt" data-f="${k}">${t}</button>`).join('')}</div>`;
   html += list.length ? `<div class="card">${list.map(carRow).join('')}</div>` : `<div class="empty"><div class="big">🚗</div><p>${S.cars.length ? 'Nenhum carro neste filtro.' : 'Ainda não tens carros. Cria o primeiro: o mais rápido é fotografar o Documento Único.'}</p></div>`;
