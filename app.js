@@ -1,6 +1,6 @@
 'use strict';
 /* Arquivo — arquivo de documentos em papel. Tudo fica guardado só neste dispositivo. */
-const VERSION = '1.12';
+const VERSION = '1.13';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1148,7 +1148,12 @@ function carCalc(c, depth = 0) {
   return { buy, exp, cost, sold, sellVal, profit, carried, margin: sold && cost ? profit / cost : null, days, perDay: sold && days ? profit / days : null, tr, tVal: tr ? (+tr.value || 0) : 0, tCar, pending: 0, cashIn: sellVal, src };
 }
 // preço esperado = média entre o preço pedido e o mínimo que aceitas (ou o que estiver preenchido)
-function expectedSale(c) { const a = c.askPrice != null && c.askPrice !== '' ? +c.askPrice : null, m = c.minPrice != null && c.minPrice !== '' ? +c.minPrice : null; return a != null && m != null ? (a + m) / 2 : a ?? m; }
+function expectedSale(c) {
+  const a = c.askPrice != null && c.askPrice !== '' ? +c.askPrice : null, m = c.minPrice != null && c.minPrice !== '' ? +c.minPrice : null;
+  if (a != null || m != null) return a != null && m != null ? (a + m) / 2 : a ?? m;
+  const src = tradeSrc(c); return src && src.trade.value != null && src.trade.value !== '' ? +src.trade.value : null; // sem preços: usa a avaliação da troca
+}
+const dealValue = k => k.tr && k.tVal ? k.cashIn + k.tVal : null; // valor do negócio = dinheiro + avaliação do carro recebido
 function chainOf(c) {
   let r = c, g = 0; while (tradeSrc(r) && g++ < 30) r = tradeSrc(r);
   const arr = [r]; g = 0;
@@ -1231,7 +1236,7 @@ function vCarNew() {
       h += inp('buyDate', f.origin ? 'Data da troca' : 'Data compra', 'type="date"');
       if (f.origin) {
         const a = carById(f.origin), ca = a ? carCalc(a).cost : 0, cash = parseNum(f.tradeCash);
-        h += inp('tradeCash', 'Dinheiro recebido €', `inputmode="decimal" placeholder="na venda do ${esc(fmtPlate(a?.plate))}"`) + inp('tradeValue', 'Avaliação (só registo)', 'inputmode="decimal" placeholder="opcional"');
+        h += inp('tradeCash', 'Dinheiro recebido €', `inputmode="decimal" placeholder="na venda do ${esc(fmtPlate(a?.plate))}"`) + inp('tradeValue', 'Avaliação deste carro €', 'inputmode="decimal" placeholder="quanto vale (preço esperado)"');
         h += `<div class="f"><label>Custo deste carro</label><span class="ro">${cash != null ? `<b>${eur0(Math.max(0, ca - cash))}</b>` : '—'}</span></div><div class="r2">= custo do ${esc(fmtPlate(a?.plate))} (${eur0(ca)}) − dinheiro recebido${cash != null && cash > ca ? ` · o ${esc(fmtPlate(a?.plate))} dá ${eur0(cash - ca)} de lucro` : ''}</div>`;
       }
       else h += inp('buyPrice', 'Valor compra €', 'inputmode="decimal" placeholder="0,00"') + inp('buyFrom', 'Comprado a', 'placeholder="—"');
@@ -1444,7 +1449,7 @@ async function vCar(id) {
       const sold = ch.filter(x => carCalc(x).sold), last = ch[ch.length - 1], lk = carCalc(last);
       const tot = sum(sold.map(x => carCalc(x).profit));
       html += `<div class="sec s-trade"><div class="sh"><span>🔁 Cadeia de retomas</span><b>${eur0(tot)}</b></div>
-       ${ch.map((x, i) => { const kx = carCalc(x); return `<button class="row${x === c ? ' cur' : ''}" data-go="#/car/${x.id}"><span class="em">${i + 1}</span><div class="mid"><div class="t">${esc(fmtPlate(x.plate) || 'sem matrícula')} · ${esc(carName(x))}</div><div class="s">custo ${eur0(kx.cost)} · ${kx.sold ? (kx.tr ? `${eur0(kx.sellVal)} em dinheiro + carro${kx.carried > 0 ? ` · ${eur0(kx.carried)} passam ao seguinte` : ''}` : `vendido por ${eur0(kx.sellVal)}`) : 'por vender'}</div></div><b class="${kx.sold ? (kx.profit >= 0 ? 'pos' : 'neg') : ''}">${kx.sold ? eur0(kx.profit) : '—'}</b></button>`; }).join('')}
+       ${ch.map((x, i) => { const kx = carCalc(x); return `<button class="row${x === c ? ' cur' : ''}" data-go="#/car/${x.id}"><span class="em">${i + 1}</span><div class="mid"><div class="t">${esc(fmtPlate(x.plate) || 'sem matrícula')} · ${esc(carName(x))}</div><div class="s">custo ${eur0(kx.cost)} · ${kx.sold ? (kx.tr ? `${dealValue(kx) != null ? `negócio ${eur0(dealValue(kx))} = ` : ''}${eur0(kx.sellVal)} + carro${kx.carried > 0 ? ` · ${eur0(kx.carried)} passam ao seguinte` : ''}` : `vendido por ${eur0(kx.sellVal)}`) : 'por vender'}</div></div><b class="${kx.sold ? (kx.profit >= 0 ? 'pos' : 'neg') : ''}">${kx.sold ? eur0(kx.profit) : '—'}</b></button>`; }).join('')}
        ${(() => { const m = chainMoney(ch); return `<div class="money"><div class="r"><span>💸 Gasto (compras e despesas)</span><b>${eur0(m.spent)}</b></div><div class="r"><span>💰 Recebido (já no bolso)</span><b>${eur0(m.received)}</b></div><div class="r"><span>🚗 Ainda empatado em carros</span><b>${eur0(m.tied)}</b></div><div class="r big"><span>📈 Lucro</span><b class="${m.profit >= 0 ? 'pos' : 'neg'}">${eur0(m.profit)}</b></div><div class="r2">Lucro = recebido − gasto + empatado. ${m.tied > 0 ? `O que receberes pelo ${esc(fmtPlate(last.plate) || 'último carro')} acima de ${eur0(m.tied)} (mais as despesas dele) é lucro.` : ''}</div></div>`; })()}
        <div class="r2">${lk.sold ? 'Cadeia fechada: este é o lucro real de todas as trocas.' : `O ${esc(fmtPlate(last.plate) || 'último carro')} ainda está por vender, com ${eur0(lk.cost)} de custo acumulado. O resto do lucro da cadeia aparece quando o venderes.`}</div></div>`;
     }
@@ -1467,12 +1472,13 @@ async function vCar(id) {
       <button class="addl" data-act="expAdd">＋ Adicionar despesa</button></div>`;
     if (!pess) {
       const tr = c.trade || {};
-      html += `<div class="sec s-sell"><div class="sh"><span>💰 Venda</span><b>${k.sold ? eur0(k.sellVal) : '—'}</b></div><div class="form">
+      html += `<div class="sec s-sell"><div class="sh"><span>💰 Venda</span><b>${k.sold ? eur0(dealValue(k) ?? k.sellVal) : '—'}</b></div>${k.sold && k.tr ? `<div class="r2">${eur0(k.cashIn)} em dinheiro + ${k.tCar ? esc(carName(k.tCar)) : 'carro'}${k.tVal ? ` avaliado em ${eur0(k.tVal)}` : ''}</div>` : ''}<div class="form">
         ${k.sold ? '' : inp('askPrice', 'Preço pedido €', 'inputmode="decimal" placeholder="—"', money('askPrice')) + inp('minPrice', 'Mínimo aceito €', 'inputmode="decimal" placeholder="—"', money('minPrice'))}
         ${inp('sellDate', 'Data venda', 'type="date"')}
         <div class="f"><label>Houve retoma?</label><span style="flex:1"></span><input type="checkbox" data-car="tradeOn"${tr.on ? ' checked' : ''}></div>
         ${tr.on ? `${inp('tradeCash', 'Dinheiro recebido €', 'inputmode="decimal" placeholder="0,00 (negativo se pagaste tu)"', tr.cash != null ? String(Number(tr.cash).toFixed(2)).replace('.', ',') : '')}
-          ${inp('tradeValue', 'Avaliação (só registo)', 'inputmode="decimal" placeholder="opcional"', tr.value != null ? String(Number(tr.value).toFixed(2)).replace('.', ',') : '')}
+          ${inp('tradeValue', 'Avaliação do carro recebido €', 'inputmode="decimal" placeholder="quanto vale o carro que recebeste"', tr.value != null ? String(Number(tr.value).toFixed(2)).replace('.', ',') : '')}
+          <div class="f"><label>Valor do negócio</label><span class="ro">${dealValue(k) != null ? `<b>${eur0(dealValue(k))}</b>` : '—'}</span></div>
           <div class="f"><label>${k.carried > 0 ? 'Passa para a retoma' : 'Lucro já garantido'}</label><span class="ro">${k.sold ? `<b>${eur0(k.carried > 0 ? k.carried : k.profit)}</b>` : '—'}</span></div>`
           : inp('sellPrice', 'Valor venda €', 'inputmode="decimal" placeholder="—"', money('sellPrice'))}
         ${inp('sellTo', 'Vendido a', 'placeholder="—"')}${inp('km_out', 'Km venda', 'inputmode="numeric" placeholder="—"')}</div>
@@ -1485,7 +1491,7 @@ async function vCar(id) {
        <div class="r"><span>Despesas</span><b>${eur0(k.exp)}</b></div>
        ${Object.entries(byCat).map(([n, v]) => `<div class="r sub"><span>${esc(n)}</span><span>${eur0(v)}</span></div>`).join('')}
        <div class="r big"><span>Custo total</span><b>${eur0(k.cost)}</b></div>
-       ${k.sold ? `${k.tr ? `<div class="r"><span>💰 Dinheiro recebido (já no bolso)</span><b>${eur0(k.cashIn)}</b></div>
+       ${k.sold ? `${k.tr ? `${dealValue(k) != null ? `<div class="r"><span>Venda (valor do negócio)</span><b>${eur0(dealValue(k))}</b></div><div class="r sub"><span>${eur0(k.cashIn)} em dinheiro + ${k.tCar ? esc(carName(k.tCar)) : 'carro'} avaliado em ${eur0(k.tVal)}</span><span></span></div>` : ''}<div class="r"><span>💰 Dinheiro recebido (já no bolso)</span><b>${eur0(k.cashIn)}</b></div>
        ${k.carried > 0 ? `<div class="r big"><span>Passa para o carro da retoma</span><b>${eur0(k.carried)}</b></div><div class="r sub"><span>Este carro não dá lucro nem prejuízo: o custo que o dinheiro não cobriu passa para ${k.tCar ? esc(fmtPlate(k.tCar.plate) || 'a retoma') : 'a retoma'}. O lucro aparece quando a venderes.</span><span></span></div>` : ''}`
         : `<div class="r"><span>Venda</span><b>${eur0(k.sellVal)}</b></div>`}
        <div class="r big ${k.profit >= 0 ? 'pos' : 'neg'}"><span>Lucro${k.tr ? ' deste carro' : ''}</span><b>${eur0(k.profit)}</b></div>
@@ -1493,6 +1499,7 @@ async function vCar(id) {
        ${k.days != null ? `<div class="r"><span>Dias em stock</span><b>${k.days}</b></div>${k.perDay != null ? `<div class="r"><span>Lucro por dia</span><b>${eur0(k.perDay)}</b></div>` : ''}` : ''}
        ${k.src ? `<div class="r sub"><span>Inclui o resultado da troca com o ${esc(fmtPlate(k.src.plate))}</span><span></span></div>` : ''}`
         : `<div class="r"><span>Vender acima de</span><b>${eur0(k.cost)}</b></div><div class="r sub"><span>para não perder dinheiro</span><span></span></div>
+       ${!c.askPrice && !c.minPrice && expectedSale(c) != null ? `<div class="r"><span>Lucro potencial (pela avaliação de ${eur0(expectedSale(c))})</span><b class="${expectedSale(c) - k.cost >= 0 ? 'pos' : 'neg'}">${eur0(expectedSale(c) - k.cost)}</b></div><div class="r sub"><span>Quando puseres o preço pedido e o mínimo, passa a usar esses</span><span></span></div>` : ''}
        ${expectedSale(c) != null && c.askPrice && c.minPrice ? `<div class="r"><span>Lucro potencial (média)</span><b class="${expectedSale(c) - k.cost >= 0 ? 'pos' : 'neg'}">${eur0(expectedSale(c) - k.cost)}</b></div>` : ''}
        ${c.askPrice ? `<div class="r"><span>Lucro ao preço pedido</span><b class="${c.askPrice - k.cost >= 0 ? 'pos' : 'neg'}">${eur0(c.askPrice - k.cost)}</b></div>` : ''}
        ${c.minPrice ? `<div class="r"><span>Lucro ao preço mínimo</span><b class="${c.minPrice - k.cost >= 0 ? 'pos' : 'neg'}">${eur0(c.minPrice - k.cost)}</b></div>` : ''}
